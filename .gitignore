@@ -1,0 +1,14 @@
+.env
+.env.*
+*.env
+config/credentials.json
+token.json
+secrets/
+logs/
+*.log
+__pycache__/
+*.pyc
+node_modules/
+temp/
+tmp/
+.DS_Store
