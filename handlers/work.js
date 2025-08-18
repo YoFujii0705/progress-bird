@@ -784,12 +784,13 @@ async function handleTimeStatistics(interaction) {
     }
 }
 
-// 進捗履歴処理の修正
+// handlers/work.js の handleProgressHistory 関数を修正
+
 async function handleProgressHistory(interaction) {
     await interaction.deferReply();
 
     try {
-        const workIdStr = interaction.options.getString('作品'); // 変更
+        const workIdStr = interaction.options.getString('作品');
         const workId = parseInt(workIdStr);
         const limit = interaction.options.getInteger('表示件数') || 10;
         const period = interaction.options.getString('期間') || '全期間';
@@ -797,7 +798,7 @@ async function handleProgressHistory(interaction) {
         // 作品を検索
         const workData = await findWorkById(workId);
         if (!workData) {
-            await interaction.editReply(`❌ ID ${workId} の作品が見つかりません。`);
+            await interaction.editReply(`❌ 選択された作品が見つかりません。`);
             return;
         }
 
@@ -809,10 +810,9 @@ async function handleProgressHistory(interaction) {
         // 個別シートから進捗履歴を取得
         let response;
         try {
-            // シート名をそのまま使用
             response = await sheets.spreadsheets.values.get({
                 spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-                range: `'${title}'!A:G`, // シート名をクォートで囲む
+                range: `'${title}'!A:G`,
             });
             console.log(`シートデータ取得成功: ${response.data.values?.length || 0}行`); // デバッグログ
         } catch (error) {
@@ -828,16 +828,14 @@ async function handleProgressHistory(interaction) {
         console.log(`取得した行数: ${rows?.length || 0}`); // デバッグログ
 
         // ヘッダー行を除いてデータ行のみ抽出
-        // 新しいフォーマット（G列まで）: 1行目がヘッダー、2-4行目が作品情報、5行目以降がデータ
-        // 古いフォーマット（F列まで）: 1行目がヘッダー、2-4行目が作品情報、5行目以降がデータ
-        
-        if (!rows || rows.length <= 4) {
+        // 修正: 1-3行目がヘッダー、4行目以降がデータ
+        if (!rows || rows.length <= 3) {
             await interaction.editReply(`📝 作品「${title}」の進捗報告はまだありません。\n\n\`/進捗報告\` で最初の進捗を記録してください。`);
             return;
         }
 
-        // 5行目以降のデータを取得し、日付が有効なもののみフィルタ
-        let dataRows = rows.slice(4).filter(row => {
+        // 4行目以降のデータを取得し、日付が有効なもののみフィルタ
+        let dataRows = rows.slice(3).filter(row => {
             const date = row[0];
             return date && moment(date, 'YYYY-MM-DD', true).isValid();
         });
@@ -993,219 +991,6 @@ async function handleProgressHistory(interaction) {
     }
 }
 
-// 進捗報告処理
-// handlers/work.js の handleProgressReport 関数を修正
-
-async function handleProgressReport(interaction) {
-    await interaction.deferReply();
-
-    try {
-        const workIdStr = interaction.options.getString('作品');
-        const workId = parseInt(workIdStr);
-        const todayChars = interaction.options.getInteger('字数');
-        const workTime = interaction.options.getInteger('作業時間') || 0;
-        const progressType = interaction.options.getString('進捗種別') || '執筆';
-        const memo = interaction.options.getString('メモ') || '';
-
-        console.log(`進捗報告開始: 作品ID=${workId}, 字数=${todayChars}, 時間=${workTime}`); // デバッグログ
-
-        // 作品を検索
-        const workData = await findWorkById(workId);
-        if (!workData) {
-            await interaction.editReply(`❌ 選択された作品が見つかりません。`);
-            return;
-        }
-
-        if (workData.status !== '着手中') {
-            await interaction.editReply('❌ この作品は「着手中」ステータスではありません。\n\n`/ステータス変更` で「着手中」に変更してから進捗報告をしてください。');
-            return;
-        }
-
-        const title = workData.title;
-        const targetChars = workData.targetChars || 0;
-        const currentTotal = workData.totalChars || 0;
-        const newTotal = currentTotal + todayChars;
-
-        const sheets = getSheets();
-        const today = moment().format('YYYY-MM-DD');
-        const progressRate = targetChars > 0 ? Math.round((newTotal / targetChars) * 100) : 0;
-
-        console.log(`作品情報: タイトル=${title}, 現在字数=${currentTotal}, 新総字数=${newTotal}`); // デバッグログ
-
-        // シートが存在するか確認
-        let sheetExists = true;
-        try {
-            const testResponse = await sheets.spreadsheets.values.get({
-                spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-                range: `'${title}'!A1:A1`,
-            });
-            console.log('シート存在確認: OK'); // デバッグログ
-        } catch (error) {
-            if (error.code === 400) {
-                console.log('シートが存在しません、再作成します'); // デバッグログ
-                sheetExists = false;
-            } else {
-                throw error;
-            }
-        }
-
-        // シートが存在しない場合は再作成
-        if (!sheetExists) {
-            console.log('個別シート作成開始'); // デバッグログ
-            await createWorkSheet(workId, title, targetChars);
-            console.log('個別シート作成完了'); // デバッグログ
-        }
-
-        // 進捗データを追加（A:G の範囲を明示的に指定）
-        try {
-            console.log('進捗データ追加開始'); // デバッグログ
-            const appendResponse = await sheets.spreadsheets.values.append({
-                spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-                range: `'${title}'!A:G`,
-                valueInputOption: 'RAW',
-                resource: { 
-                    values: [[today, todayChars, newTotal, progressRate, memo, progressType, workTime]]
-                }
-            });
-            console.log('進捗データ追加完了:', appendResponse.data); // デバッグログ
-        } catch (appendError) {
-            console.error('進捗データ追加エラー:', appendError);
-            
-            // シートを再作成して再試行
-            console.log('シート再作成して再試行'); // デバッグログ
-            await createWorkSheet(workId, title, targetChars);
-            
-            await sheets.spreadsheets.values.append({
-                spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-                range: `'${title}'!A:G`,
-                valueInputOption: 'RAW',
-                resource: { 
-                    values: [[today, todayChars, newTotal, progressRate, memo, progressType, workTime]]
-                }
-            });
-            console.log('再試行で進捗データ追加完了'); // デバッグログ
-        }
-
-        // 並行処理で他の更新を実行
-        const updatePromises = [];
-
-        // 作品管理シートの総字数更新
-        updatePromises.push(
-            sheets.spreadsheets.values.update({
-                spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-                range: `作品管理!K${workData.rowIndex}`,
-                valueInputOption: 'RAW',
-                resource: { values: [[newTotal]] }
-            }).then(() => console.log('作品管理シート更新完了')) // デバッグログ
-        );
-
-        // 統計更新
-        updatePromises.push(
-            updateStatistics(today, todayChars, progressType)
-                .then(() => console.log('統計更新完了')) // デバッグログ
-        );
-
-        // 時間記録（ある場合のみ）
-        if (workTime > 0) {
-            updatePromises.push(
-                recordWorkTime(title, today, workTime, `${progressType}作業: ${memo}`)
-                    .then(() => console.log('時間記録完了')) // デバッグログ
-            );
-        }
-
-        // すべての更新を並行実行
-        await Promise.all(updatePromises);
-        console.log('全ての更新処理完了'); // デバッグログ
-
-        // レスポンス作成
-        const { EmbedBuilder } = require('discord.js');
-        
-        let encouragement = '';
-        if (todayChars > 0) {
-            if (progressRate >= 100) {
-                encouragement = '🎉 目標達成おめでとうございます！';
-            } else if (progressRate >= 75) {
-                encouragement = '🔥 もうすぐゴールですね！';
-            } else if (progressRate >= 50) {
-                encouragement = '💪 順調に進んでいます！';
-            } else {
-                encouragement = '📝 今日も執筆お疲れ様でした！';
-            }
-        } else {
-            encouragement = `${progressType}作業お疲れ様でした！`;
-        }
-
-        const typeEmoji = {
-            '執筆': '✍️', 'プロット作成': '🗺️', 'キャラ設定': '👤',
-            'リサーチ': '🔍', '推敲・校正': '✏️', 'アイデア出し': '💡', 'その他': '⚡'
-        };
-
-        const embed = new EmbedBuilder()
-            .setColor(todayChars > 0 ? 0x00ff00 : 0x4ecdc4)
-            .setTitle(`${typeEmoji[progressType] || '📝'} 進捗報告受理`)
-            .setDescription(encouragement)
-            .addFields(
-                { name: '作品', value: title, inline: true },
-                { name: '進捗種別', value: progressType, inline: true },
-                { name: '今日の字数', value: `${todayChars}字`, inline: true }
-            )
-            .setTimestamp();
-
-        // 時間情報
-        if (workTime > 0) {
-            const timeHour = Math.floor(workTime / 60);
-            const timeMin = workTime % 60;
-            let timeDisplay = timeHour > 0 ? `${timeHour}時間${timeMin}分` : `${timeMin}分`;
-            embed.addFields({ name: '作業時間', value: timeDisplay, inline: true });
-
-            if (todayChars > 0) {
-                const efficiency = Math.round(todayChars / (workTime / 60));
-                embed.addFields({ name: '執筆効率', value: `${efficiency}字/時間`, inline: true });
-            }
-        }
-
-        // 字数関連情報
-        if (todayChars > 0) {
-            embed.addFields(
-                { name: '総字数', value: `${newTotal}字`, inline: true },
-                { name: '進捗率', value: `${progressRate}%`, inline: true }
-            );
-            
-            if (targetChars > 0) {
-                embed.addFields({ name: '残り', value: `${Math.max(0, targetChars - newTotal)}字`, inline: true });
-            }
-        } else {
-            embed.addFields(
-                { name: '現在の総字数', value: `${currentTotal}字`, inline: true }
-            );
-        }
-
-        if (memo) {
-            embed.addFields({ name: 'メモ', value: memo, inline: false });
-        }
-
-        await interaction.editReply({ embeds: [embed] });
-        console.log('進捗報告レスポンス送信完了'); // デバッグログ
-
-    } catch (error) {
-        console.error('進捗報告エラー:', error);
-        
-        try {
-            const errorMessage = '❌ 進捗報告中にエラーが発生しました。\n\n' +
-                                '• 作品が「着手中」ステータスか確認してください\n' +
-                                '• しばらく待ってから再度お試しください\n' +
-                                '• 問題が続く場合は `/作品一覧` で作品状況を確認してください';
-            
-            if (interaction.deferred && !interaction.replied) {
-                await interaction.editReply(errorMessage);
-            } else if (!interaction.replied) {
-                await interaction.reply({ content: errorMessage, ephemeral: true });
-            }
-        } catch (replyError) {
-            console.error('エラーメッセージ送信失敗:', replyError);
-        }
-    }
-}
 // recordWorkTime ヘルパー関数も最適化
 async function recordWorkTime(workTitle, date, timeMinutes, workContent) {
     try {
