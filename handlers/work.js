@@ -770,7 +770,7 @@ async function handleProgressHistory(interaction) {
         try {
             response = await sheets.spreadsheets.values.get({
                 spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-                range: `${title}!A:F`,
+                range: `${title}!A:G`, // G列まで取得
             });
         } catch (error) {
             if (error.code === 400) {
@@ -832,6 +832,7 @@ async function handleProgressHistory(interaction) {
         // 統計計算
         const totalReports = displayRows.length;
         const totalChars = displayRows.reduce((sum, row) => sum + (parseInt(row[1]) || 0), 0);
+        const totalTime = displayRows.reduce((sum, row) => sum + (parseInt(row[6]) || 0), 0); // G列から時間取得
         const progressTypes = {};
         displayRows.forEach(row => {
             const type = row[5] || '執筆';
@@ -851,14 +852,30 @@ async function handleProgressHistory(interaction) {
             .map(([type, count]) => `${type}: ${count}回`)
             .join('\n');
 
+        let statisticsText = `合計字数: ${totalChars.toLocaleString()}字\n平均: ${Math.round(totalChars / totalReports)}字/回\n\n【作業種別】\n${typeList}`;
+        
+        // 時間統計も追加
+        if (totalTime > 0) {
+            const totalHours = Math.floor(totalTime / 60);
+            const totalMinutes = totalTime % 60;
+            const avgTime = Math.round(totalTime / totalReports);
+            statisticsText += `\n\n⏰ **時間統計**\n合計時間: ${totalHours}時間${totalMinutes}分\n平均: ${avgTime}分/回`;
+            
+            if (totalChars > 0) {
+                const efficiency = Math.round(totalChars / (totalTime / 60));
+                statisticsText += `\n執筆効率: ${efficiency}字/時間`;
+            }
+        }
+
         embed.addFields(
-            { name: '📈 期間統計', value: `合計字数: ${totalChars.toLocaleString()}字\n平均: ${Math.round(totalChars / totalReports)}字/回\n\n【作業種別】\n${typeList}`, inline: false }
+            { name: '📈 期間統計', value: statisticsText, inline: false }
         );
 
         // 進捗履歴詳細（最大15件）
         let historyText = '';
         const displayLimit = Math.min(displayRows.length, 15);
         
+        // 進捗履歴詳細表示部分も修正
         for (let i = 0; i < displayLimit; i++) {
             const row = displayRows[i];
             const date = moment(row[0]).format('MM/DD');
@@ -867,6 +884,7 @@ async function handleProgressHistory(interaction) {
             const progressRate = parseInt(row[3]) || 0;
             const memo = row[4] || '';
             const progressType = row[5] || '執筆';
+            const workTime = parseInt(row[6]) || 0; // 時間情報取得
 
             const typeEmoji = {
                 '執筆': '✍️',
@@ -879,6 +897,18 @@ async function handleProgressHistory(interaction) {
             };
 
             let lineText = `${typeEmoji[progressType] || '📝'} **${date}** - ${chars}字`;
+            
+           // 時間情報を表示
+            if (workTime > 0) {
+                const timeHour = Math.floor(workTime / 60);
+                const timeMin = workTime % 60;
+                if (timeHour > 0) {
+                    lineText += ` (${timeHour}h${timeMin}m)`;
+                } else {
+                    lineText += ` (${timeMin}m)`;
+                }
+            }
+            
             if (chars > 0) {
                 lineText += ` (計${totalChars.toLocaleString()}字, ${progressRate}%)`;
             }
