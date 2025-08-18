@@ -212,6 +212,278 @@ async function handleStatusChange(interaction) {
     }
 }
 
+// 作業時間記録処理
+async function handleTimeRecord(interaction) {
+    await interaction.deferReply();
+
+    try {
+        const workId = interaction.options.getInteger('id');
+        const workTime = interaction.options.getInteger('時間');
+        const workContent = interaction.options.getString('作業内容') || '';
+
+        // 作品を検索
+        const workData = await findWorkById(workId);
+        if (!workData) {
+            await interaction.editReply(`❌ ID ${workId} の作品が見つかりません。`);
+            return;
+        }
+
+        if (workData.status !== '着手中') {
+            await interaction.editReply('❌ この作品は「着手中」ステータスではありません。');
+            return;
+        }
+
+        const title = workData.title;
+        const sheets = getSheets();
+        const today = moment().format('YYYY-MM-DD');
+        const timeHour = Math.floor(workTime / 60);
+        const timeMin = workTime % 60;
+
+        // 時間記録用シートが存在するかチェック & 作成
+        const timeSheetName = `${title}_時間記録`;
+        try {
+            await sheets.spreadsheets.values.get({
+                spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                range: `${timeSheetName}!A1`,
+            });
+        } catch (error) {
+            if (error.code === 400) {
+                // シートが存在しない場合、作成
+                await sheets.spreadsheets.batchUpdate({
+                    spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                    resource: {
+                        requests: [{
+                            addSheet: {
+                                properties: {
+                                    title: timeSheetName,
+                                    sheetType: 'GRID',
+                                    gridProperties: {
+                                        rowCount: 1000,
+                                        columnCount: 10
+                                    }
+                                }
+                            }
+                        }]
+                    }
+                });
+
+                // ヘッダー追加
+                await sheets.spreadsheets.values.update({
+                    spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                    range: `${timeSheetName}!A1:D1`,
+                    valueInputOption: 'RAW',
+                    resource: { 
+                        values: [['日付', '作業時間(分)', '作業内容', '累計時間(分)']]
+                    }
+                });
+            }
+        }
+
+        // 累計時間を計算
+        const timeResponse = await sheets.spreadsheets.values.get({
+            spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+            range: `${timeSheetName}!A:D`,
+        });
+
+        let totalTime = workTime;
+        if (timeResponse.data.values && timeResponse.data.values.length > 1) {
+            const lastRow = timeResponse.data.values[timeResponse.data.values.length - 1];
+            const lastTotal = parseInt(lastRow[3]) || 0;
+            totalTime = lastTotal + workTime;
+        }
+
+        // 時間記録を追加
+        await sheets.spreadsheets.values.append({
+            spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+            range: `${timeSheetName}!A:D`,
+            valueInputOption: 'RAW',
+            resource: { 
+                values: [[today, workTime, workContent, totalTime]]
+            }
+        });
+
+        // 成功メッセージ
+        const { EmbedBuilder } = require('discord.js');
+        const embed = new EmbedBuilder()
+            .setColor(0x00ff00)
+            .setTitle('⏱️ 作業時間記録完了')
+            .addFields(
+                { name: '作品', value: title, inline: true },
+                { name: '作業時間', value: `${timeHour}時間${timeMin}分`, inline: true },
+                { name: '累計時間', value: `${Math.floor(totalTime / 60)}時間${totalTime % 60}分`, inline: true }
+            )
+            .setTimestamp();
+
+        if (workContent) {
+            embed.addFields({ name: '作業内容', value: workContent, inline: false });
+        }
+
+        // 効率性の簡単な分析を追加
+        if (totalTime >= 60) {
+            const efficiency = Math.round((workData.totalChars || 0) / (totalTime / 60));
+            embed.addFields({ 
+                name: '📊 執筆効率', 
+                value: `約${efficiency}字/時間`, 
+                inline: true 
+            });
+        }
+
+        await interaction.editReply({ embeds: [embed] });
+
+    } catch (error) {
+        console.error('時間記録エラー:', error);
+        await interaction.editReply('❌ 時間記録中にエラーが発生しました。');
+    }
+}
+
+// 進捗グラフ表示処理（テキストベースの簡易グラフ）
+async function handleProgressGraph(interaction) {
+    await interaction.deferReply();
+
+    try {
+        const workId = interaction.options.getInteger('id');
+        const period = interaction.options.getString('期間') || '今月';
+
+        // 作品を検索
+        const workData = await findWorkById(workId);
+        if (!workData) {
+            await interaction.editReply(`❌ ID ${workId} の作品が見つかりません。`);
+            return;
+        }
+
+        const title = workData.title;
+        const targetChars = workData.targetChars || 0;
+        const sheets = getSheets();
+
+        // 進捗データ取得
+        let response;
+        try {
+            response = await sheets.spreadsheets.values.get({
+                spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                range: `${title}!A:F`,
+            });
+        } catch (error) {
+            if (error.code === 400) {
+                await interaction.editReply(`❌ 作品「${title}」の進捗データが見つかりません。`);
+                return;
+            }
+            throw error;
+        }
+
+        const rows = response.data.values;
+        if (!rows || rows.length <= 1) {
+            await interaction.editReply(`📊 作品「${title}」の進捗データがありません。`);
+            return;
+        }
+
+        // 期間フィルタリング
+        const moment = require('moment');
+        let startDate, endDate;
+
+        switch (period) {
+            case '今週':
+                startDate = moment().startOf('week');
+                endDate = moment().endOf('week');
+                break;
+            case '今月':
+                startDate = moment().startOf('month');
+                endDate = moment().endOf('month');
+                break;
+            case '過去30日':
+                startDate = moment().subtract(30, 'days');
+                endDate = moment();
+                break;
+            case '全期間':
+                startDate = moment(rows[1][0]);
+                endDate = moment();
+                break;
+        }
+
+        const filteredRows = rows.slice(1).filter(row => {
+            const rowDate = moment(row[0], 'YYYY-MM-DD');
+            return rowDate.isBetween(startDate, endDate, null, '[]');
+        });
+
+        if (filteredRows.length === 0) {
+            await interaction.editReply(`📊 指定期間「${period}」の進捗データがありません。`);
+            return;
+        }
+
+        // 日別集計
+        const dailyData = {};
+        filteredRows.forEach(row => {
+            const date = row[0];
+            const chars = parseInt(row[1]) || 0;
+            const totalChars = parseInt(row[2]) || 0;
+            
+            if (!dailyData[date]) {
+                dailyData[date] = { chars: 0, totalChars: 0 };
+            }
+            dailyData[date].chars += chars;
+            dailyData[date].totalChars = Math.max(dailyData[date].totalChars, totalChars);
+        });
+
+        // 簡易グラフ作成（棒グラフ風）
+        const { EmbedBuilder } = require('discord.js');
+        const embed = new EmbedBuilder()
+            .setColor(0x4ecdc4)
+            .setTitle(`📊 進捗グラフ - ${title}`)
+            .setDescription(`期間: ${period}`)
+            .setTimestamp();
+
+        let graphText = '';
+        const maxChars = Math.max(...Object.values(dailyData).map(d => d.chars));
+        const scale = maxChars > 0 ? 20 / maxChars : 1; // 最大20文字幅
+
+        Object.entries(dailyData)
+            .sort(([a], [b]) => moment(a).unix() - moment(b).unix())
+            .slice(-14) // 最新14日分
+            .forEach(([date, data]) => {
+                const barLength = Math.max(1, Math.round(data.chars * scale));
+                const bar = '█'.repeat(barLength);
+                const dateStr = moment(date).format('MM/DD');
+                const progressRate = targetChars > 0 ? Math.round((data.totalChars / targetChars) * 100) : 0;
+                
+                graphText += `${dateStr} ${bar} ${data.chars}字`;
+                if (targetChars > 0) {
+                    graphText += ` (${progressRate}%)`;
+                }
+                graphText += '\n';
+            });
+
+        if (graphText) {
+            embed.addFields({ name: '📈 日別執筆字数', value: `\`\`\`${graphText}\`\`\``, inline: false });
+        }
+
+        // 統計情報
+        const totalPeriodChars = Object.values(dailyData).reduce((sum, d) => sum + d.chars, 0);
+        const avgChars = Math.round(totalPeriodChars / Object.keys(dailyData).length);
+        const maxDayChars = Math.max(...Object.values(dailyData).map(d => d.chars));
+        
+        embed.addFields({
+            name: '📊 期間統計',
+            value: `合計: ${totalPeriodChars.toLocaleString()}字\n平均: ${avgChars}字/日\n最高: ${maxDayChars}字/日`,
+            inline: true
+        });
+
+        if (targetChars > 0) {
+            const currentTotal = Math.max(...Object.values(dailyData).map(d => d.totalChars));
+            const progressRate = Math.round((currentTotal / targetChars) * 100);
+            embed.addFields({
+                name: '🎯 進捗状況',
+                value: `現在: ${currentTotal.toLocaleString()}字\n目標: ${targetChars.toLocaleString()}字\n進捗率: ${progressRate}%`,
+                inline: true
+            });
+        }
+
+        await interaction.editReply({ embeds: [embed] });
+
+    } catch (error) {
+        console.error('進捗グラフ取得エラー:', error);
+        await interaction.editReply('❌ 進捗グラフの表示中にエラーが発生しました。');
+    }
+}
+
 async function handleProgressHistory(interaction) {
     await interaction.deferReply();
 
@@ -513,5 +785,7 @@ module.exports = {
     handleWorkList,
     handleStatusChange,
     handleProgressReport,
-    handleProgressHistory
+    handleProgressHistory,
+    handleTimeRecord,      // 新機能
+    handleProgressGraph    // 新機能
 };
