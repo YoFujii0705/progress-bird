@@ -79,20 +79,72 @@ async function getNextWorkId() {
 // 個別作品シート作成
 async function createWorkSheet(workId, title, targetChars) {
     try {
+        console.log(`個別シート作成開始: ${title}`); // デバッグログ
+        
         const sheets = getSheets();
+        
+        // 既存シートがあるか確認
+        try {
+            const spreadsheet = await sheets.spreadsheets.get({
+                spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+            });
+            
+            const existingSheet = spreadsheet.data.sheets.find(sheet => 
+                sheet.properties.title === title
+            );
+            
+            if (existingSheet) {
+                console.log(`シート「${title}」は既に存在します`); // デバッグログ
+                // 既存シートの場合はヘッダーのみ確認・修正
+                const response = await sheets.spreadsheets.values.get({
+                    spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                    range: `'${title}'!A1:G4`,
+                });
+                
+                if (!response.data.values || response.data.values.length < 4) {
+                    // ヘッダーが不完全な場合は修正
+                    console.log('ヘッダーを修正します'); // デバッグログ
+                    const headers = [
+                        ['日付', '執筆字数', '累計字数', '進捗率(%)', 'メモ', '進捗種別', '作業時間(分)'],
+                        ['', '', '', '', `タイトル: ${title}`, '', ''],
+                        ['', '', '', '', `目標字数: ${targetChars}字`, '', ''],
+                        ['', '', '', '', '', '', ''],
+                    ];
+
+                    await sheets.spreadsheets.values.update({
+                        spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                        range: `'${title}'!A1:G4`,
+                        valueInputOption: 'RAW',
+                        resource: { values: headers }
+                    });
+                    console.log('ヘッダー修正完了'); // デバッグログ
+                }
+                return;
+            }
+        } catch (error) {
+            console.log('シート存在確認でエラー、新規作成します:', error.message); // デバッグログ
+        }
+
         // 新しいシートを追加
+        console.log('新しいシートを作成します'); // デバッグログ
         await sheets.spreadsheets.batchUpdate({
             spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
             resource: {
                 requests: [{
                     addSheet: {
                         properties: {
-                            title: title
+                            title: title,
+                            sheetType: 'GRID',
+                            gridProperties: {
+                                rowCount: 1000,
+                                columnCount: 10
+                            }
                         }
                     }
                 }]
             }
         });
+        console.log('シート作成完了'); // デバッグログ
 
         // ヘッダー行を追加（G列に作業時間を追加）
         const headers = [
@@ -104,16 +156,18 @@ async function createWorkSheet(workId, title, targetChars) {
 
         await sheets.spreadsheets.values.update({
             spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-            range: `${title}!A1:G4`,
+            range: `'${title}'!A1:G4`,
             valueInputOption: 'RAW',
             resource: { values: headers }
         });
+        
+        console.log('ヘッダー設定完了'); // デバッグログ
 
     } catch (error) {
         console.error('個別シート作成エラー:', error);
+        throw error;
     }
 }
-
 // 統計更新
 async function updateStatistics(date, chars, progressType = '執筆') {
     try {
