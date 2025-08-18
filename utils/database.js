@@ -251,6 +251,8 @@ async function getAllProgressData() {
 
             // 作品管理と執筆統計シートはスキップ
             if (['作品管理', '執筆統計', '作業評価'].includes(sheetName)) continue;
+            // 時間記録シートもスキップ
+            if (sheetName.endsWith('_時間記録')) continue;
 
             try {
                 const sheetData = await sheets.spreadsheets.values.get({
@@ -259,10 +261,10 @@ async function getAllProgressData() {
                 });
 
                 const rows = sheetData.data.values;
-                if (!rows || rows.length <= 4) continue;
+                if (!rows || rows.length <= 3) continue; // 修正: 3行以下はスキップ
 
-                // 5行目以降がデータ（1-4行目はヘッダー）
-                for (let i = 4; i < rows.length; i++) {
+                // 4行目以降がデータ
+                for (let i = 3; i < rows.length; i++) {
                     const row = rows[i];
                     if (row[0] && row[1] && moment(row[0], 'YYYY-MM-DD', true).isValid()) {
                         allData.push({
@@ -281,6 +283,89 @@ async function getAllProgressData() {
 
     } catch (error) {
         console.error('全進捗データ取得エラー:', error);
+        return [];
+    }
+}
+
+// 進捗種別付きデータ取得
+async function getAllProgressDataWithTypes() {
+    try {
+        const sheets = getSheets();
+        const response = await sheets.spreadsheets.get({
+            spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+        });
+
+        const allData = [];
+
+        for (const sheet of response.data.sheets) {
+            const sheetName = sheet.properties.title;
+
+            // 管理シートはスキップ
+            if (['作品管理', '執筆統計', '作業評価'].includes(sheetName)) continue;
+            // 時間記録シートもスキップ
+            if (sheetName.endsWith('_時間記録')) continue;
+
+            try {
+                const sheetData = await sheets.spreadsheets.values.get({
+                    spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                    range: `${sheetName}!A:F`,
+                });
+
+                const rows = sheetData.data.values;
+                if (!rows || rows.length <= 3) continue; // 修正: 3行以下はスキップ
+
+                // 4行目以降がデータ
+                for (let i = 3; i < rows.length; i++) {
+                    const row = rows[i];
+                    if (row[0] && moment(row[0], 'YYYY-MM-DD', true).isValid()) {
+                        allData.push({
+                            date: row[0],
+                            chars: parseInt(row[1]) || 0,
+                            work: sheetName,
+                            progressType: row[5] || '執筆' // F列から進捗種別取得
+                        });
+                    }
+                }
+            } catch (sheetError) {
+                continue;
+            }
+        }
+
+        return allData.sort((a, b) => moment(a.date).diff(moment(b.date)));
+
+    } catch (error) {
+        console.error('進捗種別付きデータ取得エラー:', error);
+        return [];
+    }
+}
+
+// 作品進捗データを取得
+async function getWorkProgressData(workTitle) {
+    try {
+        const sheets = getSheets();
+        const response = await sheets.spreadsheets.values.get({
+            spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+            range: `${workTitle}!A:E`,
+        });
+
+        const rows = response.data.values;
+        if (!rows || rows.length <= 3) return []; // 修正: 3行以下は空配列
+
+        const progressData = [];
+        for (let i = 3; i < rows.length; i++) { // 修正: 4行目以降からデータ
+            const row = rows[i];
+            if (row[0] && row[1] && moment(row[0], 'YYYY-MM-DD', true).isValid()) {
+                progressData.push({
+                    date: row[0],
+                    chars: parseInt(row[1]) || 0
+                });
+            }
+        }
+
+        return progressData;
+
+    } catch (error) {
+        console.error('作品進捗データ取得エラー:', error);
         return [];
     }
 }
