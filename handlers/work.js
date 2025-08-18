@@ -212,6 +212,162 @@ async function handleStatusChange(interaction) {
     }
 }
 
+async function handleProgressHistory(interaction) {
+    await interaction.deferReply();
+
+    try {
+        const workId = interaction.options.getInteger('id');
+        const limit = interaction.options.getInteger('表示件数') || 10;
+        const period = interaction.options.getString('期間') || '全期間';
+
+        // 作品を検索
+        const workData = await findWorkById(workId);
+        if (!workData) {
+            await interaction.editReply(`❌ ID ${workId} の作品が見つかりません。`);
+            return;
+        }
+
+        const title = workData.title;
+        const sheets = getSheets();
+
+        // 個別シートから進捗履歴を取得
+        let response;
+        try {
+            response = await sheets.spreadsheets.values.get({
+                spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                range: `${title}!A:F`,
+            });
+        } catch (error) {
+            if (error.code === 400) {
+                await interaction.editReply(`❌ 作品「${title}」の進捗シートが見つかりません。まだ進捗報告がされていない可能性があります。`);
+                return;
+            }
+            throw error;
+        }
+
+        const rows = response.data.values;
+        if (!rows || rows.length <= 1) {
+            await interaction.editReply(`📝 作品「${title}」の進捗報告はまだありません。`);
+            return;
+        }
+
+        // 期間フィルタリング
+        let filteredRows = rows.slice(1); // ヘッダー除去
+        if (period !== '全期間') {
+            const moment = require('moment');
+            let startDate, endDate;
+
+            switch (period) {
+                case '今週':
+                    startDate = moment().startOf('week');
+                    endDate = moment().endOf('week');
+                    break;
+                case '今月':
+                    startDate = moment().startOf('month');
+                    endDate = moment().endOf('month');
+                    break;
+                case '先週':
+                    startDate = moment().subtract(1, 'week').startOf('week');
+                    endDate = moment().subtract(1, 'week').endOf('week');
+                    break;
+                case '先月':
+                    startDate = moment().subtract(1, 'month').startOf('month');
+                    endDate = moment().subtract(1, 'month').endOf('month');
+                    break;
+            }
+
+            filteredRows = filteredRows.filter(row => {
+                const rowDate = moment(row[0], 'YYYY-MM-DD');
+                return rowDate.isBetween(startDate, endDate, null, '[]');
+            });
+        }
+
+        // 最新順にソート
+        filteredRows.sort((a, b) => moment(b[0]).unix() - moment(a[0]).unix());
+
+        // 表示件数で制限
+        const displayRows = filteredRows.slice(0, limit);
+
+        if (displayRows.length === 0) {
+            await interaction.editReply(`📝 指定された期間「${period}」の進捗報告はありません。`);
+            return;
+        }
+
+        // 統計計算
+        const totalReports = displayRows.length;
+        const totalChars = displayRows.reduce((sum, row) => sum + (parseInt(row[1]) || 0), 0);
+        const progressTypes = {};
+        displayRows.forEach(row => {
+            const type = row[5] || '執筆';
+            progressTypes[type] = (progressTypes[type] || 0) + 1;
+        });
+
+        // Embed作成
+        const { EmbedBuilder } = require('discord.js');
+        const embed = new EmbedBuilder()
+            .setColor(0x0099ff)
+            .setTitle(`📊 進捗履歴 - ${title}`)
+            .setDescription(`期間: ${period} | 表示件数: ${totalReports}件`)
+            .setTimestamp();
+
+        // 統計情報
+        const typeList = Object.entries(progressTypes)
+            .map(([type, count]) => `${type}: ${count}回`)
+            .join('\n');
+
+        embed.addFields(
+            { name: '📈 期間統計', value: `合計字数: ${totalChars.toLocaleString()}字\n平均: ${Math.round(totalChars / totalReports)}字/回\n\n【作業種別】\n${typeList}`, inline: false }
+        );
+
+        // 進捗履歴詳細（最大15件）
+        let historyText = '';
+        const displayLimit = Math.min(displayRows.length, 15);
+        
+        for (let i = 0; i < displayLimit; i++) {
+            const row = displayRows[i];
+            const date = moment(row[0]).format('MM/DD');
+            const chars = parseInt(row[1]) || 0;
+            const totalChars = parseInt(row[2]) || 0;
+            const progressRate = parseInt(row[3]) || 0;
+            const memo = row[4] || '';
+            const progressType = row[5] || '執筆';
+
+            const typeEmoji = {
+                '執筆': '✍️',
+                'プロット作成': '🗺️',
+                'キャラ設定': '👤',
+                'リサーチ': '🔍',
+                '推敲・校正': '✏️',
+                'アイデア出し': '💡',
+                'その他': '⚡'
+            };
+
+            let lineText = `${typeEmoji[progressType] || '📝'} **${date}** - ${chars}字`;
+            if (chars > 0) {
+                lineText += ` (計${totalChars.toLocaleString()}字, ${progressRate}%)`;
+            }
+            if (memo) {
+                lineText += `\n　💭 ${memo.length > 30 ? memo.substring(0, 30) + '...' : memo}`;
+            }
+            
+            historyText += lineText + '\n\n';
+        }
+
+        // 履歴が表示制限を超える場合の注記
+        if (displayRows.length > 15) {
+            historyText += `... 他${displayRows.length - 15}件の報告があります`;
+        }
+
+        embed.addFields({ name: '📝 進捗履歴', value: historyText, inline: false });
+
+        await interaction.editReply({ embeds: [embed] });
+
+    } catch (error) {
+        console.error('進捗履歴取得エラー:', error);
+        await interaction.editReply('❌ 進捗履歴の取得中にエラーが発生しました。');
+    }
+}
+
 // 進捗報告処理
 async function handleProgressReport(interaction) {
     await interaction.deferReply();
@@ -356,5 +512,6 @@ module.exports = {
     handleWorkRegistration,
     handleWorkList,
     handleStatusChange,
-    handleProgressReport
+    handleProgressReport,
+    handleProgressHistory
 };
