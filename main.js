@@ -135,6 +135,185 @@ client.on('messageCreate', async message => {
                 await testGoalAchievement(client);
                 break;
 
+            // 新機能テストコマンド
+            case '!test-progress-history':
+                console.log('📊 進捗履歴テスト実行中...');
+                try {
+                    // テスト用の模擬インタラクション作成
+                    const mockInteraction = {
+                        options: {
+                            getInteger: (name) => {
+                                if (name === 'id') return 1; // テスト用作品ID
+                                if (name === '表示件数') return 5;
+                                return null;
+                            },
+                            getString: (name) => {
+                                if (name === '期間') return '今月';
+                                return null;
+                            }
+                        },
+                        deferReply: () => Promise.resolve(),
+                        editReply: (content) => {
+                            console.log('進捗履歴テスト結果:', content);
+                            return Promise.resolve();
+                        }
+                    };
+                    
+                    const { handleProgressHistory } = require('./handlers/work');
+                    await handleProgressHistory(mockInteraction);
+                    await message.reply('✅ 進捗履歴テスト完了');
+                } catch (error) {
+                    console.error('進捗履歴テストエラー:', error);
+                    await message.reply(`❌ 進捗履歴テストエラー: ${error.message}`);
+                }
+                break;
+
+            case '!test-time-record':
+                console.log('⏱️ 時間記録テスト実行中...');
+                try {
+                    const mockInteraction = {
+                        options: {
+                            getInteger: (name) => {
+                                if (name === 'id') return 1;
+                                if (name === '時間') return 30;
+                                return null;
+                            },
+                            getString: (name) => {
+                                if (name === '作業内容') return 'テスト作業';
+                                return null;
+                            }
+                        },
+                        deferReply: () => Promise.resolve(),
+                        editReply: (content) => {
+                            console.log('時間記録テスト結果:', content);
+                            return Promise.resolve();
+                        }
+                    };
+                    
+                    const { handleTimeRecord } = require('./handlers/work');
+                    await handleTimeRecord(mockInteraction);
+                    await message.reply('✅ 時間記録テスト完了');
+                } catch (error) {
+                    console.error('時間記録テストエラー:', error);
+                    await message.reply(`❌ 時間記録テストエラー: ${error.message}`);
+                }
+                break;
+
+            case '!test-progress-graph':
+                console.log('📈 進捗グラフテスト実行中...');
+                try {
+                    const mockInteraction = {
+                        options: {
+                            getInteger: (name) => name === 'id' ? 1 : null,
+                            getString: (name) => name === '期間' ? '今月' : null
+                        },
+                        deferReply: () => Promise.resolve(),
+                        editReply: (content) => {
+                            console.log('進捗グラフテスト結果:', content);
+                            return Promise.resolve();
+                        }
+                    };
+                    
+                    const { handleProgressGraph } = require('./handlers/work');
+                    await handleProgressGraph(mockInteraction);
+                    await message.reply('✅ 進捗グラフテスト完了');
+                } catch (error) {
+                    console.error('進捗グラフテストエラー:', error);
+                    await message.reply(`❌ 進捗グラフテストエラー: ${error.message}`);
+                }
+                break;
+
+            case '!test-new-features':
+                console.log('🚀 新機能一括テスト実行中...');
+                await message.reply('新機能テストを開始します。順次実行されます...');
+                
+                await new Promise(resolve => setTimeout(resolve, 1000));
+                
+                // 1. 進捗履歴テスト
+                try {
+                    const mockInteraction1 = {
+                        options: {
+                            getInteger: (name) => name === 'id' ? 1 : null,
+                            getString: (name) => name === '期間' ? '全期間' : null
+                        },
+                        deferReply: () => Promise.resolve(),
+                        editReply: () => Promise.resolve()
+                    };
+                    const { handleProgressHistory } = require('./handlers/work');
+                    await handleProgressHistory(mockInteraction1);
+                    console.log('✅ 進捗履歴テスト完了');
+                } catch (error) {
+                    console.error('❌ 進捗履歴テストエラー:', error.message);
+                }
+
+                await new Promise(resolve => setTimeout(resolve, 2000));
+
+                // 2. 進捗グラフテスト
+                try {
+                    const mockInteraction2 = {
+                        options: {
+                            getInteger: (name) => name === 'id' ? 1 : null,
+                            getString: (name) => name === '期間' ? '今月' : null
+                        },
+                        deferReply: () => Promise.resolve(),
+                        editReply: () => Promise.resolve()
+                    };
+                    const { handleProgressGraph } = require('./handlers/work');
+                    await handleProgressGraph(mockInteraction2);
+                    console.log('✅ 進捗グラフテスト完了');
+                } catch (error) {
+                    console.error('❌ 進捗グラフテストエラー:', error.message);
+                }
+
+                await new Promise(resolve => setTimeout(resolve, 2000));
+
+                // 3. 時間統計テスト
+                try {
+                    const mockInteraction3 = {
+                        options: {
+                            getInteger: (name) => name === 'id' ? 1 : null,
+                            getString: (name) => name === '期間' ? '今月' : null
+                        },
+                        deferReply: () => Promise.resolve(),
+                        editReply: () => Promise.resolve()
+                    };
+                    const { handleTimeStatistics } = require('./handlers/work');
+                    await handleTimeStatistics(mockInteraction3);
+                    console.log('✅ 時間統計テスト完了');
+                } catch (error) {
+                    console.error('❌ 時間統計テストエラー:', error.message);
+                }
+
+                await message.reply('✅ 新機能一括テスト完了！');
+                break;
+
+            // テストヘルプ更新
+            case '!test-help':
+                const newHelpMessage = `
+📋 **通知テストコマンド一覧**
+
+**既存機能:**
+\`!test-morning\` - 🌅 朝の執筆準備通知
+\`!test-evening\` - 🌙 夜の進捗確認通知  
+\`!test-deadline\` - 🚨 締切アラート
+\`!test-weekly-goal\` - 🌟 週間目標設定
+\`!test-weekly-review\` - 🎉 週間振り返り
+\`!test-monthly\` - 🗓️ 月間目標設定
+\`!test-streak\` - 🔥 連続記録達成通知
+\`!test-goal\` - 🎉 目標達成通知
+\`!test-all\` - 🚀 全通知一括テスト
+
+**新機能テスト:**
+\`!test-progress-history\` - 📊 進捗履歴表示テスト
+\`!test-time-record\` - ⏱️ 時間記録テスト
+\`!test-progress-graph\` - 📈 進捗グラフテスト
+\`!test-new-features\` - 🚀 新機能一括テスト
+
+\`!test-help\` - この一覧を表示
+                `;
+                await message.reply(newHelpMessage);
+                break;
+ 
             // 9. 全通知一括テスト
             case '!test-all':
                 console.log('🚀 全通知テスト実行中...');
