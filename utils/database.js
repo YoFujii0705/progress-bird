@@ -94,17 +94,17 @@ async function createWorkSheet(workId, title, targetChars) {
             }
         });
 
-        // ヘッダー行を追加（進捗種別列を追加）
+        // ヘッダー行を追加（G列に作業時間を追加）
         const headers = [
-            ['日付', '執筆字数', '累計字数', '進捗率(%)', 'メモ', '進捗種別'],
-            ['', '', '', '', `タイトル: ${title}`, ''],
-            ['', '', '', '', `目標字数: ${targetChars}字`, ''],
-            ['', '', '', '', '', ''],
+            ['日付', '執筆字数', '累計字数', '進捗率(%)', 'メモ', '進捗種別', '作業時間(分)'],
+            ['', '', '', '', `タイトル: ${title}`, '', ''],
+            ['', '', '', '', `目標字数: ${targetChars}字`, '', ''],
+            ['', '', '', '', '', '', ''],
         ];
 
         await sheets.spreadsheets.values.update({
             spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-            range: `${title}!A1:F4`,
+            range: `${title}!A1:G4`,
             valueInputOption: 'RAW',
             resource: { values: headers }
         });
