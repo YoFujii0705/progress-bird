@@ -76,7 +76,8 @@ async function getNextWorkId() {
     }
 }
 
-// 個別作品シート作成
+// utils/database.js の createWorkSheet 関数を修正
+
 async function createWorkSheet(workId, title, targetChars) {
     try {
         console.log(`個別シート作成開始: ${title}`); // デバッグログ
@@ -98,22 +99,21 @@ async function createWorkSheet(workId, title, targetChars) {
                 // 既存シートの場合はヘッダーのみ確認・修正
                 const response = await sheets.spreadsheets.values.get({
                     spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-                    range: `'${title}'!A1:G4`,
+                    range: `'${title}'!A1:G3`, // 3行まで確認
                 });
                 
-                if (!response.data.values || response.data.values.length < 4) {
+                if (!response.data.values || response.data.values.length < 3) {
                     // ヘッダーが不完全な場合は修正
                     console.log('ヘッダーを修正します'); // デバッグログ
                     const headers = [
                         ['日付', '執筆字数', '累計字数', '進捗率(%)', 'メモ', '進捗種別', '作業時間(分)'],
                         ['', '', '', '', `タイトル: ${title}`, '', ''],
-                        ['', '', '', '', `目標字数: ${targetChars}字`, '', ''],
-                        ['', '', '', '', '', '', ''],
+                        ['', '', '', '', `目標字数: ${targetChars}字`, '', '']
                     ];
 
                     await sheets.spreadsheets.values.update({
                         spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-                        range: `'${title}'!A1:G4`,
+                        range: `'${title}'!A1:G3`, // 3行まで設定
                         valueInputOption: 'RAW',
                         resource: { values: headers }
                     });
@@ -146,17 +146,16 @@ async function createWorkSheet(workId, title, targetChars) {
         });
         console.log('シート作成完了'); // デバッグログ
 
-        // ヘッダー行を追加（G列に作業時間を追加）
+        // ヘッダー行を追加（3行のみ）
         const headers = [
             ['日付', '執筆字数', '累計字数', '進捗率(%)', 'メモ', '進捗種別', '作業時間(分)'],
             ['', '', '', '', `タイトル: ${title}`, '', ''],
-            ['', '', '', '', `目標字数: ${targetChars}字`, '', ''],
-            ['', '', '', '', '', '', ''],
+            ['', '', '', '', `目標字数: ${targetChars}字`, '', '']
         ];
 
         await sheets.spreadsheets.values.update({
             spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-            range: `'${title}'!A1:G4`,
+            range: `'${title}'!A1:G3`, // 3行まで設定
             valueInputOption: 'RAW',
             resource: { values: headers }
         });
@@ -168,6 +167,7 @@ async function createWorkSheet(workId, title, targetChars) {
         throw error;
     }
 }
+
 // 統計更新
 async function updateStatistics(date, chars, progressType = '執筆') {
     try {
