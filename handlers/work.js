@@ -994,8 +994,9 @@ async function handleProgressHistory(interaction) {
 }
 
 // 進捗報告処理
+// handlers/work.js の handleProgressReport 関数を修正
+
 async function handleProgressReport(interaction) {
-    // 最初に defer して15秒の猶予を確保
     await interaction.deferReply();
 
     try {
@@ -1005,6 +1006,8 @@ async function handleProgressReport(interaction) {
         const workTime = interaction.options.getInteger('作業時間') || 0;
         const progressType = interaction.options.getString('進捗種別') || '執筆';
         const memo = interaction.options.getString('メモ') || '';
+
+        console.log(`進捗報告開始: 作品ID=${workId}, 字数=${todayChars}, 時間=${workTime}`); // デバッグログ
 
         // 作品を検索
         const workData = await findWorkById(workId);
@@ -1027,46 +1030,96 @@ async function handleProgressReport(interaction) {
         const today = moment().format('YYYY-MM-DD');
         const progressRate = targetChars > 0 ? Math.round((newTotal / targetChars) * 100) : 0;
 
-        // 並行処理で高速化
-        const updatePromises = [];
+        console.log(`作品情報: タイトル=${title}, 現在字数=${currentTotal}, 新総字数=${newTotal}`); // デバッグログ
 
-        // 1. 個別シートに進捗記録
-        updatePromises.push(
-            sheets.spreadsheets.values.append({
+        // シートが存在するか確認
+        let sheetExists = true;
+        try {
+            const testResponse = await sheets.spreadsheets.values.get({
                 spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-                range: `${title}!A:G`,
+                range: `'${title}'!A1:A1`,
+            });
+            console.log('シート存在確認: OK'); // デバッグログ
+        } catch (error) {
+            if (error.code === 400) {
+                console.log('シートが存在しません、再作成します'); // デバッグログ
+                sheetExists = false;
+            } else {
+                throw error;
+            }
+        }
+
+        // シートが存在しない場合は再作成
+        if (!sheetExists) {
+            console.log('個別シート作成開始'); // デバッグログ
+            await createWorkSheet(workId, title, targetChars);
+            console.log('個別シート作成完了'); // デバッグログ
+        }
+
+        // 進捗データを追加（A:G の範囲を明示的に指定）
+        try {
+            console.log('進捗データ追加開始'); // デバッグログ
+            const appendResponse = await sheets.spreadsheets.values.append({
+                spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                range: `'${title}'!A:G`,
                 valueInputOption: 'RAW',
                 resource: { 
                     values: [[today, todayChars, newTotal, progressRate, memo, progressType, workTime]]
                 }
-            })
-        );
+            });
+            console.log('進捗データ追加完了:', appendResponse.data); // デバッグログ
+        } catch (appendError) {
+            console.error('進捗データ追加エラー:', appendError);
+            
+            // シートを再作成して再試行
+            console.log('シート再作成して再試行'); // デバッグログ
+            await createWorkSheet(workId, title, targetChars);
+            
+            await sheets.spreadsheets.values.append({
+                spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                range: `'${title}'!A:G`,
+                valueInputOption: 'RAW',
+                resource: { 
+                    values: [[today, todayChars, newTotal, progressRate, memo, progressType, workTime]]
+                }
+            });
+            console.log('再試行で進捗データ追加完了'); // デバッグログ
+        }
 
-        // 2. 作品管理シートの総字数更新
+        // 並行処理で他の更新を実行
+        const updatePromises = [];
+
+        // 作品管理シートの総字数更新
         updatePromises.push(
             sheets.spreadsheets.values.update({
                 spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
                 range: `作品管理!K${workData.rowIndex}`,
                 valueInputOption: 'RAW',
                 resource: { values: [[newTotal]] }
-            })
+            }).then(() => console.log('作品管理シート更新完了')) // デバッグログ
         );
 
-        // 3. 統計更新
-        updatePromises.push(updateStatistics(today, todayChars, progressType));
+        // 統計更新
+        updatePromises.push(
+            updateStatistics(today, todayChars, progressType)
+                .then(() => console.log('統計更新完了')) // デバッグログ
+        );
 
-        // 4. 時間記録（ある場合のみ）
+        // 時間記録（ある場合のみ）
         if (workTime > 0) {
-            updatePromises.push(recordWorkTime(title, today, workTime, `${progressType}作業: ${memo}`));
+            updatePromises.push(
+                recordWorkTime(title, today, workTime, `${progressType}作業: ${memo}`)
+                    .then(() => console.log('時間記録完了')) // デバッグログ
+            );
         }
 
         // すべての更新を並行実行
         await Promise.all(updatePromises);
+        console.log('全ての更新処理完了'); // デバッグログ
 
-        // レスポンス作成（簡潔化）
+        // レスポンス作成
         const { EmbedBuilder } = require('discord.js');
         
-        // 励ましメッセージ（簡潔版）
         let encouragement = '';
         if (todayChars > 0) {
             if (progressRate >= 100) {
@@ -1132,6 +1185,7 @@ async function handleProgressReport(interaction) {
         }
 
         await interaction.editReply({ embeds: [embed] });
+        console.log('進捗報告レスポンス送信完了'); // デバッグログ
 
     } catch (error) {
         console.error('進捗報告エラー:', error);
@@ -1152,7 +1206,6 @@ async function handleProgressReport(interaction) {
         }
     }
 }
-
 // recordWorkTime ヘルパー関数も最適化
 async function recordWorkTime(workTitle, date, timeMinutes, workContent) {
     try {
