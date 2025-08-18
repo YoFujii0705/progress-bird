@@ -353,6 +353,63 @@ client.on('messageCreate', async message => {
                 await message.reply('✅ 新機能一括テスト完了！');
                 break;
 
+                case '!debug-sheet':
+    console.log('🔍 シート構造デバッグ開始...');
+    try {
+        const { getAllWorks } = require('./utils/database');
+        const { google } = require('googleapis');
+        
+        // Google Sheets設定
+        const auth = new google.auth.GoogleAuth({
+            credentials: {
+                client_email: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
+                private_key: process.env.GOOGLE_PRIVATE_KEY.replace(/\\n/g, '\n'),
+            },
+            scopes: ['https://www.googleapis.com/auth/spreadsheets'],
+        });
+        const sheets = google.sheets({ version: 'v4', auth });
+        
+        const allWorks = await getAllWorks();
+        const targetWork = allWorks.find(work => work.title.includes('ヒト×ヒト'));
+        
+        if (targetWork) {
+            console.log(`対象作品: ${targetWork.title} (ID: ${targetWork.id}, ステータス: ${targetWork.status})`);
+            
+            // シート構造を詳細確認
+            const response = await sheets.spreadsheets.values.get({
+                spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                range: `'${targetWork.title}'!A:G`,
+            });
+            
+            const rows = response.data.values || [];
+            console.log(`総行数: ${rows.length}`);
+            
+            rows.forEach((row, index) => {
+                console.log(`行${index + 1}: [${row.join(' | ')}]`);
+            });
+            
+            // 作品管理シートも確認
+            const workResponse = await sheets.spreadsheets.values.get({
+                spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                range: '作品管理!A:K',
+            });
+            
+            const workRows = workResponse.data.values || [];
+            const workRow = workRows.find(row => parseInt(row[0]) === targetWork.id);
+            if (workRow) {
+                console.log(`作品管理行: [${workRow.join(' | ')}]`);
+            }
+            
+            await message.reply('✅ シート構造をコンソールで確認してください');
+        } else {
+            await message.reply('❌ 対象作品が見つかりません');
+        }
+    } catch (error) {
+        console.error('シート構造確認エラー:', error);
+        await message.reply(`❌ エラー: ${error.message}`);
+    }
+    break;
+
             // テストヘルプ更新
             case '!test-help':
                 const newHelpMessage = `
