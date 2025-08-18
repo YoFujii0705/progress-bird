@@ -352,6 +352,173 @@ async function getWorkProgressData(workTitle) {
     }
 }
 
+// 作品の時間記録データを取得
+async function getWorkTimeData(workTitle, startDate = null, endDate = null) {
+    try {
+        const sheets = getSheets();
+        const timeSheetName = `${workTitle}_時間記録`;
+        
+        const response = await sheets.spreadsheets.values.get({
+            spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+            range: `${timeSheetName}!A:D`,
+        });
+
+        const rows = response.data.values;
+        if (!rows || rows.length <= 1) return [];
+
+        const timeData = [];
+        for (let i = 1; i < rows.length; i++) {
+            const row = rows[i];
+            if (row[0] && moment(row[0], 'YYYY-MM-DD', true).isValid()) {
+                const date = moment(row[0]);
+                
+                // 期間フィルタリング
+                if (startDate && endDate) {
+                    if (!date.isBetween(startDate, endDate, null, '[]')) {
+                        continue;
+                    }
+                }
+
+                timeData.push({
+                    date: row[0],
+                    timeMinutes: parseInt(row[1]) || 0,
+                    workContent: row[2] || '',
+                    totalTime: parseInt(row[3]) || 0
+                });
+            }
+        }
+
+        return timeData;
+
+    } catch (error) {
+        console.error('時間記録データ取得エラー:', error);
+        return [];
+    }
+}
+
+// 全作品の時間記録データを取得
+async function getAllTimeData(startDate = null, endDate = null) {
+    try {
+        const sheets = getSheets();
+        const response = await sheets.spreadsheets.get({
+            spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+        });
+
+        const allTimeData = [];
+
+        for (const sheet of response.data.sheets) {
+            const sheetName = sheet.properties.title;
+
+            // 時間記録シートのみを対象
+            if (!sheetName.endsWith('_時間記録')) continue;
+
+            const workTitle = sheetName.replace('_時間記録', '');
+
+            try {
+                const timeData = await getWorkTimeData(workTitle, startDate, endDate);
+                timeData.forEach(data => {
+                    allTimeData.push({
+                        ...data,
+                        work: workTitle
+                    });
+                });
+            } catch (sheetError) {
+                continue;
+            }
+        }
+
+        return allTimeData.sort((a, b) => moment(a.date).diff(moment(b.date)));
+
+    } catch (error) {
+        console.error('全時間記録データ取得エラー:', error);
+        return [];
+    }
+}
+
+// 作品の詳細進捗データ取得（時間情報含む）
+async function getWorkDetailedProgress(workId) {
+    try {
+        const workData = await findWorkById(workId);
+        if (!workData) return null;
+
+        const progressData = await getWorkProgressData(workData.title);
+        const timeData = await getWorkTimeData(workData.title);
+
+        // 日付でマージ
+        const mergedData = {};
+        
+        progressData.forEach(progress => {
+            mergedData[progress.date] = {
+                ...progress,
+                timeMinutes: 0,
+                workContent: ''
+            };
+        });
+
+        timeData.forEach(time => {
+            if (mergedData[time.date]) {
+                mergedData[time.date].timeMinutes = time.timeMinutes;
+                mergedData[time.date].workContent = time.workContent;
+            } else {
+                mergedData[time.date] = {
+                    date: time.date,
+                    chars: 0,
+                    timeMinutes: time.timeMinutes,
+                    workContent: time.workContent
+                };
+            }
+        });
+
+        return {
+            work: workData,
+            dailyData: Object.values(mergedData).sort((a, b) => moment(a.date).diff(moment(b.date)))
+        };
+
+    } catch (error) {
+        console.error('詳細進捗データ取得エラー:', error);
+        return null;
+    }
+}
+
+// 作品一覧を取得（簡易版）
+async function getAllWorks() {
+    try {
+        const sheets = getSheets();
+        const response = await sheets.spreadsheets.values.get({
+            spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+            range: '作品管理!A:K',
+        });
+
+        const rows = response.data.values;
+        if (!rows || rows.length <= 1) return [];
+
+        const works = [];
+        for (let i = 1; i < rows.length; i++) {
+            const row = rows[i];
+            works.push({
+                id: parseInt(row[0]),
+                title: row[1],
+                deadline: row[2],
+                theme: row[3],
+                charLimit: row[4],
+                targetChars: parseInt(row[5]) || 0,
+                memo: row[6],
+                createdDate: row[7],
+                completedDate: row[8],
+                status: row[9],
+                totalChars: parseInt(row[10]) || 0,
+                rowIndex: i + 1
+            });
+        }
+
+        return works;
+
+    } catch (error) {
+        console.error('作品一覧取得エラー:', error);
+        return [];
+    }
+}
+
 module.exports = {
     findWorkById,
     getNextWorkId,
@@ -360,5 +527,9 @@ module.exports = {
     getAllProgressData,
     getWorksStatistics,
     getAllProgressDataWithTypes,
-    getWorkProgressData
+    getWorkProgressData,
+    getWorkTimeData,         // 新機能
+    getAllTimeData,          // 新機能
+    getWorkDetailedProgress, // 新機能
+    getAllWorks
 };
