@@ -135,6 +135,11 @@ const commands = [
                 .setDescription('今日書いた字数（0字でもOK）')
                 .setRequired(true)
                 .setMinValue(0))
+        .addIntegerOption(option =>
+            option.setName('作業時間')
+                .setDescription('作業時間（分）※省略可能')
+                .setRequired(false)
+                .setMinValue(1))
         .addStringOption(option =>
             option.setName('進捗種別')
                 .setDescription('今日の作業内容')
