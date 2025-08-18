@@ -7,12 +7,13 @@ async function handlePaceAnalysis(interaction) {
     await interaction.deferReply();
 
     try {
-        const workId = interaction.options.getInteger('id');
+        const workIdStr = interaction.options.getString('作品'); // IDから作品に変更
+        const workId = parseInt(workIdStr);
 
         // 作品を検索
         const workData = await findWorkById(workId);
         if (!workData) {
-            await interaction.editReply(`❌ ID ${workId} の作品が見つかりません。`);
+            await interaction.editReply(`❌ 選択された作品が見つかりません。`);
             return;
         }
 
@@ -280,10 +281,12 @@ async function handleWorkEvaluation(interaction) {
     await interaction.deferReply();
 
     try {
-        const workId = interaction.options.getInteger('id');
+        const workIdStr = interaction.options.getString('作品'); // IDから作品に変更
+        const workId = parseInt(workIdStr);
         const evaluationItem = interaction.options.getString('評価項目');
         const completionRate = interaction.options.getInteger('完成度');
         const evaluationMemo = interaction.options.getString('評価メモ') || '';
+
 
         // 作品を検索
         const workData = await findWorkById(workId);
