@@ -37,6 +37,31 @@ const commands = [
             option.setName('備考')
                 .setDescription('その他のメモ')
                 .setRequired(false)),
+    new SlashCommandBuilder()
+    .setName('進捗履歴')
+    .setDescription('作品の進捗報告履歴を表示します')
+    .addIntegerOption(option =>
+        option.setName('id')
+            .setDescription('作品ID')
+            .setRequired(true))
+    .addIntegerOption(option =>
+        option.setName('表示件数')
+            .setDescription('表示する進捗報告の件数（デフォルト10件）')
+            .setRequired(false)
+            .setMinValue(1)
+            .setMaxValue(30))
+    .addStringOption(option =>
+        option.setName('期間')
+            .setDescription('表示期間を指定')
+            .setRequired(false)
+            .addChoices(
+                { name: '今週', value: '今週' },
+                { name: '今月', value: '今月' },
+                { name: '先週', value: '先週' },
+                { name: '先月', value: '先月' },
+                { name: '全期間', value: '全期間' }
+            )),
+
 
     new SlashCommandBuilder()
         .setName('作品一覧')
