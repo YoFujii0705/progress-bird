@@ -38,67 +38,68 @@ const commands = [
                 .setDescription('その他のメモ')
                 .setRequired(false)),
 
-    // 1. 作業時間記録機能のコマンド追加 (commands.js)
-new SlashCommandBuilder()
-    .setName('時間記録')
-    .setDescription('作業時間を記録します')
-    .addIntegerOption(option =>
-        option.setName('id')
-            .setDescription('作品ID')
-            .setRequired(true))
-    .addIntegerOption(option =>
-        option.setName('時間')
-            .setDescription('作業時間（分）')
-            .setRequired(true)
-            .setMinValue(1))
-    .addStringOption(option =>
-        option.setName('作業内容')
-            .setDescription('作業内容の詳細')
-            .setRequired(false)),
-
-// 2. 進捗グラフ表示機能のコマンド追加 (commands.js)  
-new SlashCommandBuilder()
-    .setName('進捗グラフ')
-    .setDescription('作品の進捗をグラフで表示します')
-    .addIntegerOption(option =>
-        option.setName('id')
-            .setDescription('作品ID')
-            .setRequired(true))
-    .addStringOption(option =>
-        option.setName('期間')
-            .setDescription('表示期間')
-            .setRequired(false)
-            .addChoices(
-                { name: '今週', value: '今週' },
-                { name: '今月', value: '今月' },
-                { name: '過去30日', value: '過去30日' },
-                { name: '全期間', value: '全期間' }
-            )),
-
+    // 作業時間記録
     new SlashCommandBuilder()
-    .setName('進捗履歴')
-    .setDescription('作品の進捗報告履歴を表示します')
-    .addIntegerOption(option =>
-        option.setName('id')
-            .setDescription('作品ID')
-            .setRequired(true))
-    .addIntegerOption(option =>
-        option.setName('表示件数')
-            .setDescription('表示する進捗報告の件数（デフォルト10件）')
-            .setRequired(false)
-            .setMinValue(1)
-            .setMaxValue(30))
-    .addStringOption(option =>
-        option.setName('期間')
-            .setDescription('表示期間を指定')
-            .setRequired(false)
-            .addChoices(
-                { name: '今週', value: '今週' },
-                { name: '今月', value: '今月' },
-                { name: '先週', value: '先週' },
-                { name: '先月', value: '先月' },
-                { name: '全期間', value: '全期間' }
-            )),
+        .setName('時間記録')
+        .setDescription('作業時間を記録します')
+        .addIntegerOption(option =>
+            option.setName('id')
+                .setDescription('作品ID')
+                .setRequired(true))
+        .addIntegerOption(option =>
+            option.setName('時間')
+                .setDescription('作業時間（分）')
+                .setRequired(true)
+                .setMinValue(1))
+        .addStringOption(option =>
+            option.setName('作業内容')
+                .setDescription('作業内容の詳細')
+                .setRequired(false)),
+
+// 進捗グラフ表示
+    new SlashCommandBuilder()
+        .setName('進捗グラフ')
+        .setDescription('作品の進捗をグラフで表示します')
+        .addIntegerOption(option =>
+            option.setName('id')
+                .setDescription('作品ID')
+                .setRequired(true))
+        .addStringOption(option =>
+            option.setName('期間')
+                .setDescription('表示期間')
+                .setRequired(false)
+                .addChoices(
+                    { name: '今週', value: '今週' },
+                    { name: '今月', value: '今月' },
+                    { name: '過去30日', value: '過去30日' },
+                    { name: '全期間', value: '全期間' }
+                )),
+
+    // 進捗履歴表示
+    new SlashCommandBuilder()
+        .setName('進捗履歴')
+        .setDescription('作品の進捗報告履歴を表示します')
+        .addIntegerOption(option =>
+            option.setName('id')
+                .setDescription('作品ID')
+                .setRequired(true))
+        .addIntegerOption(option =>
+            option.setName('表示件数')
+                .setDescription('表示する進捗報告の件数（デフォルト10件）')
+                .setRequired(false)
+                .setMinValue(1)
+                .setMaxValue(30))
+        .addStringOption(option =>
+            option.setName('期間')
+                .setDescription('表示期間を指定')
+                .setRequired(false)
+                .addChoices(
+                    { name: '今週', value: '今週' },
+                    { name: '今月', value: '今月' },
+                    { name: '先週', value: '先週' },
+                    { name: '先月', value: '先月' },
+                    { name: '全期間', value: '全期間' }
+                )),
 
 
     new SlashCommandBuilder()
@@ -151,6 +152,25 @@ new SlashCommandBuilder()
             option.setName('メモ')
                 .setDescription('今日の作業メモ')
                 .setRequired(false)),
+
+    // 時間統計表示
+    new SlashCommandBuilder()
+        .setName('時間統計')
+        .setDescription('作業時間の統計を表示します')
+        .addIntegerOption(option =>
+            option.setName('id')
+                .setDescription('作品ID（指定しない場合は全作品）')
+                .setRequired(false))
+        .addStringOption(option =>
+            option.setName('期間')
+                .setDescription('統計期間')
+                .setRequired(false)
+                .addChoices(
+                    { name: '今週', value: '今週' },
+                    { name: '今月', value: '今月' },
+                    { name: '先週', value: '先週' },
+                    { name: '先月', value: '先月' }
+                )),
 
     new SlashCommandBuilder()
         .setName('統計')
