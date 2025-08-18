@@ -37,81 +37,89 @@ client.once('ready', async () => {
     setupCronJobs(client);
 });
 
-// オートコンプリート処理を追加
+// インタラクション処理（オートコンプリートとコマンドを統合）
 client.on('interactionCreate', async interaction => {
-    if (interaction.isAutocomplete()) {
-        const command = interaction.commandName;
-        const focusedOption = interaction.options.getFocused(true);
-
-        if (focusedOption.name === '作品') {
-            try {
-                const { getAllWorks } = require('./utils/database');
-                const allWorks = await getAllWorks();
-                
-                let filteredWorks = [];
-                
-                // コマンドに応じてフィルタリング
-                switch (command) {
-                    case '進捗報告':
-                    case '進捗履歴':
-                    case '時間記録':
-                    case '進捗グラフ':
-                    case 'ペース分析':
-                    case '作業評価':
-                        // 着手中の作品のみ
-                        filteredWorks = allWorks.filter(work => work.status === '着手中');
-                        break;
-                    case 'ステータス変更':
-                        // 全作品
-                        filteredWorks = allWorks;
-                        break;
-                    case '時間統計':
-                        // 着手中の作品のみ（時間統計は任意なので空の選択肢も含める）
-                        filteredWorks = allWorks.filter(work => work.status === '着手中');
-                        break;
-                    default:
-                        filteredWorks = allWorks.filter(work => work.status === '着手中');
-                }
-
-                // 入力値でフィルタ（部分一致）
-                const filtered = filteredWorks.filter(work => 
-                    work.title.toLowerCase().includes(focusedOption.value.toLowerCase())
-                ).slice(0, 25); // Discord の制限で最大25個
-
-                const choices = filtered.map(work => ({
-                    name: `${work.title} (ID:${work.id})`,
-                    value: work.id.toString() // IDを文字列として返す
-                }));
-
-                await interaction.respond(choices);
-            } catch (error) {
-                console.error('オートコンプリート処理エラー:', error);
-                await interaction.respond([]);
-            }
-        }
-        return;
-    }
-    // 既存のスラッシュコマンド処理
-    if (!interaction.isChatInputCommand()) return;
-
     try {
-        await handleInteraction(interaction);
-    } catch (error) {
-        console.error('インタラクション処理エラー:', error);
+        // オートコンプリート処理
+        if (interaction.isAutocomplete()) {
+            const command = interaction.commandName;
+            const focusedOption = interaction.options.getFocused(true);
 
-        const errorReply = { 
-            content: 'コマンドの実行中にエラーが発生しました。' 
-        };
+            if (focusedOption.name === '作品') {
+                try {
+                    const { getAllWorks } = require('./utils/database');
+                    const allWorks = await getAllWorks();
+                    
+                    let filteredWorks = [];
+                    
+                    // コマンドに応じてフィルタリング
+                    switch (command) {
+                        case '進捗報告':
+                        case '進捗履歴':
+                        case '時間記録':
+                        case '進捗グラフ':
+                        case 'ペース分析':
+                        case '作業評価':
+                            // 着手中の作品のみ
+                            filteredWorks = allWorks.filter(work => work.status === '着手中');
+                            break;
+                        case 'ステータス変更':
+                            // 全作品
+                            filteredWorks = allWorks;
+                            break;
+                        case '時間統計':
+                            // 着手中の作品のみ
+                            filteredWorks = allWorks.filter(work => work.status === '着手中');
+                            break;
+                        default:
+                            filteredWorks = allWorks.filter(work => work.status === '着手中');
+                    }
+
+                    // 入力値でフィルタ（部分一致）
+                    const filtered = filteredWorks.filter(work => 
+                        work.title.toLowerCase().includes(focusedOption.value.toLowerCase())
+                    ).slice(0, 25); // Discord の制限で最大25個
+
+                    const choices = filtered.map(work => ({
+                        name: `${work.title} (ID:${work.id})`,
+                        value: work.id.toString()
+                    }));
+
+                    await interaction.respond(choices);
+                } catch (error) {
+                    console.error('オートコンプリート処理エラー:', error);
+                    await interaction.respond([]);
+                }
+            }
+            return; // オートコンプリート処理完了後はここで終了
+        }
+
+        // スラッシュコマンド処理
+        if (!interaction.isChatInputCommand()) return;
 
         try {
-            if (interaction.replied || interaction.deferred) {
-                await interaction.followUp(errorReply);
-            } else {
-                await interaction.reply(errorReply);
+            await handleInteraction(interaction);
+        } catch (error) {
+            console.error('インタラクション処理エラー:', error);
+
+            const errorReply = { 
+                content: 'コマンドの実行中にエラーが発生しました。しばらく待ってから再度お試しください。' 
+            };
+
+            try {
+                // インタラクションの状態を確認してから応答
+                if (interaction.deferred) {
+                    await interaction.editReply(errorReply);
+                } else if (!interaction.replied) {
+                    await interaction.reply({ ...errorReply, ephemeral: true });
+                }
+            } catch (followUpError) {
+                console.error('エラーレスポンス送信失敗:', followUpError);
             }
-        } catch (followUpError) {
-            console.error('エラーレスポンス送信失敗:', followUpError);
         }
+
+    } catch (mainError) {
+        console.error('メインインタラクション処理エラー:', mainError);
     }
 });
 
