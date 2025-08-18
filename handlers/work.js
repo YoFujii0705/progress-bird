@@ -911,6 +911,7 @@ async function handleProgressReport(interaction) {
     try {
         const workId = interaction.options.getInteger('id');
         const todayChars = interaction.options.getInteger('字数');
+        const workTime = interaction.options.getInteger('作業時間') || 0; // 新機能：時間記録
         const progressType = interaction.options.getString('進捗種別') || '執筆';
         const memo = interaction.options.getString('メモ') || '';
 
@@ -931,22 +932,21 @@ async function handleProgressReport(interaction) {
         const currentTotal = workData.totalChars || 0;
         const newTotal = currentTotal + todayChars;
 
-        // 個別シートに進捗記録（0字でも記録）
         const sheets = getSheets();
         const today = moment().format('YYYY-MM-DD');
         const progressRate = targetChars > 0 ? Math.round((newTotal / targetChars) * 100) : 0;
 
-        // 進捗種別も記録するように拡張
+        // 1. 個別シートに進捗記録（F列に時間も追加）
         await sheets.spreadsheets.values.append({
             spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-            range: `${title}!A:F`, // F列を追加
+            range: `${title}!A:G`, // G列まで拡張
             valueInputOption: 'RAW',
             resource: { 
-                values: [[today, todayChars, newTotal, progressRate, memo, progressType]]
+                values: [[today, todayChars, newTotal, progressRate, memo, progressType, workTime]]
             }
         });
 
-        // 作品管理シートの総字数更新
+        // 2. 作品管理シートの総字数更新
         await sheets.spreadsheets.values.update({
             spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
             range: `作品管理!K${workData.rowIndex}`,
@@ -954,13 +954,18 @@ async function handleProgressReport(interaction) {
             resource: { values: [[newTotal]] }
         });
 
-        // 執筆統計を更新（0字でも作業日としてカウント）
+        // 3. 執筆統計を更新
         await updateStatistics(today, todayChars, progressType);
 
-        // 励ましメッセージ（0字進捗対応）
+        // 4. 時間記録がある場合は時間記録シートにも追加
+        if (workTime > 0) {
+            await recordWorkTime(title, today, workTime, `${progressType}作業: ${memo}`);
+        }
+
+        // 励ましメッセージ（時間情報を考慮）
         let encouragement = '';
         if (todayChars > 0) {
-            // 従来の字数ベースの励まし
+            // 字数ベースの励まし
             if (progressRate >= 100) {
                 encouragement = '🎉 目標達成おめでとうございます！素晴らしい成果です！';
             } else if (progressRate >= 75) {
@@ -995,6 +1000,21 @@ async function handleProgressReport(interaction) {
             }
         }
 
+        // 時間情報による追加の励まし
+        if (workTime > 0) {
+            const timeHour = Math.floor(workTime / 60);
+            const timeMin = workTime % 60;
+            if (workTime >= 120) {
+                encouragement += '\n⏰ 2時間以上の集中作業、素晴らしい集中力です！';
+            } else if (workTime >= 60) {
+                encouragement += '\n⏰ 1時間以上の作業、しっかりと時間を確保されましたね！';
+            } else if (workTime >= 30) {
+                encouragement += '\n⏰ 30分以上の作業、良いペースです！';
+            } else {
+                encouragement += '\n⏰ 短時間でも継続が大切！コツコツ積み重ねましょう！';
+            }
+        }
+
         // 進捗種別に応じた絵文字
         const typeEmoji = {
             '執筆': '✍️',
@@ -1007,7 +1027,7 @@ async function handleProgressReport(interaction) {
         };
 
         const embed = new EmbedBuilder()
-            .setColor(todayChars > 0 ? 0x00ff00 : 0x4ecdc4) // 0字の場合は違う色
+            .setColor(todayChars > 0 ? 0x00ff00 : 0x4ecdc4)
             .setTitle(`${typeEmoji[progressType] || '📝'} 進捗報告受理`)
             .addFields(
                 { name: '作品', value: title, inline: true },
@@ -1016,6 +1036,25 @@ async function handleProgressReport(interaction) {
             )
             .setDescription(encouragement)
             .setTimestamp();
+
+        // 時間情報を表示
+        if (workTime > 0) {
+            const timeHour = Math.floor(workTime / 60);
+            const timeMin = workTime % 60;
+            let timeDisplay = '';
+            if (timeHour > 0) {
+                timeDisplay = `${timeHour}時間${timeMin}分`;
+            } else {
+                timeDisplay = `${timeMin}分`;
+            }
+            embed.addFields({ name: '作業時間', value: timeDisplay, inline: true });
+
+            // 執筆効率の表示（字数がある場合のみ）
+            if (todayChars > 0) {
+                const efficiency = Math.round(todayChars / (workTime / 60));
+                embed.addFields({ name: '執筆効率', value: `${efficiency}字/時間`, inline: true });
+            }
+        }
 
         // 字数進捗がある場合のみ字数関連情報を表示
         if (todayChars > 0) {
@@ -1044,6 +1083,100 @@ async function handleProgressReport(interaction) {
     }
 }
 
+// 時間記録用のヘルパー関数
+async function recordWorkTime(workTitle, date, timeMinutes, workContent) {
+    try {
+        const sheets = getSheets();
+        const timeSheetName = `${workTitle}_時間記録`;
+
+        // 時間記録シートの存在確認 & 作成
+        try {
+            await sheets.spreadsheets.values.get({
+                spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                range: `${timeSheetName}!A1`,
+            });
+        } catch (error) {
+            if (error.code === 400) {
+                // シートが存在しない場合、作成
+                await sheets.spreadsheets.batchUpdate({
+                    spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                    resource: {
+                        requests: [{
+                            addSheet: {
+                                properties: {
+                                    title: timeSheetName,
+                                    sheetType: 'GRID',
+                                    gridProperties: {
+                                        rowCount: 1000,
+                                        columnCount: 10
+                                    }
+                                }
+                            }
+                        }]
+                    }
+                });
+
+                // ヘッダー追加
+                await sheets.spreadsheets.values.update({
+                    spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                    range: `${timeSheetName}!A1:D1`,
+                    valueInputOption: 'RAW',
+                    resource: { 
+                        values: [['日付', '作業時間(分)', '作業内容', '累計時間(分)']]
+                    }
+                });
+            }
+        }
+
+        // 既存データから累計時間を計算
+        const timeResponse = await sheets.spreadsheets.values.get({
+            spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+            range: `${timeSheetName}!A:D`,
+        });
+
+        let totalTime = timeMinutes;
+        if (timeResponse.data.values && timeResponse.data.values.length > 1) {
+            // 同じ日付の記録があるかチェック
+            const existingRow = timeResponse.data.values.slice(1).find(row => row[0] === date);
+            if (existingRow) {
+                // 同じ日の記録がある場合は時間を加算
+                const existingTime = parseInt(existingRow[1]) || 0;
+                totalTime = existingTime + timeMinutes;
+                
+                // 既存レコードを更新
+                const rowIndex = timeResponse.data.values.findIndex(row => row[0] === date);
+                await sheets.spreadsheets.values.update({
+                    spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                    range: `${timeSheetName}!B${rowIndex + 1}:D${rowIndex + 1}`,
+                    valueInputOption: 'RAW',
+                    resource: { 
+                        values: [[totalTime, `${existingRow[2]}; ${workContent}`, totalTime]]
+                    }
+                });
+                return;
+            } else {
+                // 新しい日の記録の場合、前日までの累計に加算
+                const lastRow = timeResponse.data.values[timeResponse.data.values.length - 1];
+                const lastTotal = parseInt(lastRow[3]) || 0;
+                totalTime = lastTotal + timeMinutes;
+            }
+        }
+
+        // 新しい記録を追加
+        await sheets.spreadsheets.values.append({
+            spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+            range: `${timeSheetName}!A:D`,
+            valueInputOption: 'RAW',
+            resource: { 
+                values: [[date, timeMinutes, workContent, totalTime]]
+            }
+        });
+
+    } catch (error) {
+        console.error('時間記録エラー:', error);
+        // 時間記録でエラーが発生しても進捗報告は成功として扱う
+    }
+}
 module.exports = {
     handleWorkRegistration,
     handleWorkList,
