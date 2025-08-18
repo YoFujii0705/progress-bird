@@ -37,7 +37,7 @@ client.once('ready', async () => {
     setupCronJobs(client);
 });
 
-// インタラクション処理（オートコンプリートとコマンドを統合）
+// インタラクション処理
 client.on('interactionCreate', async interaction => {
     try {
         // オートコンプリート処理
@@ -60,15 +60,12 @@ client.on('interactionCreate', async interaction => {
                         case '進捗グラフ':
                         case 'ペース分析':
                         case '作業評価':
-                            // 着手中の作品のみ
                             filteredWorks = allWorks.filter(work => work.status === '着手中');
                             break;
                         case 'ステータス変更':
-                            // 全作品
                             filteredWorks = allWorks;
                             break;
                         case '時間統計':
-                            // 着手中の作品のみ
                             filteredWorks = allWorks.filter(work => work.status === '着手中');
                             break;
                         default:
@@ -78,7 +75,7 @@ client.on('interactionCreate', async interaction => {
                     // 入力値でフィルタ（部分一致）
                     const filtered = filteredWorks.filter(work => 
                         work.title.toLowerCase().includes(focusedOption.value.toLowerCase())
-                    ).slice(0, 25); // Discord の制限で最大25個
+                    ).slice(0, 25);
 
                     const choices = filtered.map(work => ({
                         name: `${work.title} (ID:${work.id})`,
@@ -91,35 +88,18 @@ client.on('interactionCreate', async interaction => {
                     await interaction.respond([]);
                 }
             }
-            return; // オートコンプリート処理完了後はここで終了
+            return; // オートコンプリート処理完了、ここで終了
         }
 
         // スラッシュコマンド処理
         if (!interaction.isChatInputCommand()) return;
 
-        try {
-            await handleInteraction(interaction);
-        } catch (error) {
-            console.error('インタラクション処理エラー:', error);
-
-            const errorReply = { 
-                content: 'コマンドの実行中にエラーが発生しました。しばらく待ってから再度お試しください。' 
-            };
-
-            try {
-                // インタラクションの状態を確認してから応答
-                if (interaction.deferred) {
-                    await interaction.editReply(errorReply);
-                } else if (!interaction.replied) {
-                    await interaction.reply({ ...errorReply, ephemeral: true });
-                }
-            } catch (followUpError) {
-                console.error('エラーレスポンス送信失敗:', followUpError);
-            }
-        }
+        // handleInteractionを呼び出すだけ（エラーハンドリングは向こうに任せる）
+        await handleInteraction(interaction);
 
     } catch (mainError) {
-        console.error('メインインタラクション処理エラー:', mainError);
+        // 予期しないエラーのみログ出力（通常のコマンドエラーは除く）
+        console.error('予期しないメインエラー:', mainError);
     }
 });
 
