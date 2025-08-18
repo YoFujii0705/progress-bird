@@ -804,31 +804,53 @@ async function handleProgressHistory(interaction) {
         const title = workData.title;
         const sheets = getSheets();
 
+        console.log(`進捗履歴取得開始: 作品「${title}」`); // デバッグログ
+
         // 個別シートから進捗履歴を取得
         let response;
         try {
+            // シート名をそのまま使用
             response = await sheets.spreadsheets.values.get({
                 spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-                range: `${title}!A:G`, // G列まで取得
+                range: `'${title}'!A:G`, // シート名をクォートで囲む
             });
+            console.log(`シートデータ取得成功: ${response.data.values?.length || 0}行`); // デバッグログ
         } catch (error) {
-            if (error.code === 400) {
-                await interaction.editReply(`❌ 作品「${title}」の進捗シートが見つかりません。まだ進捗報告がされていない可能性があります。`);
+            console.error('シート取得エラー:', error);
+            if (error.code === 400 || error.message?.includes('Unable to parse range')) {
+                await interaction.editReply(`❌ 作品「${title}」の進捗シートが見つかりません。\n\nまだ進捗報告がされていない可能性があります。\n\`/進捗報告\` で進捗を記録してください。`);
                 return;
             }
             throw error;
         }
 
         const rows = response.data.values;
-        if (!rows || rows.length <= 4) { // ヘッダー4行を考慮
-            await interaction.editReply(`📝 作品「${title}」の進捗報告はまだありません。`);
+        console.log(`取得した行数: ${rows?.length || 0}`); // デバッグログ
+
+        // ヘッダー行を除いてデータ行のみ抽出
+        // 新しいフォーマット（G列まで）: 1行目がヘッダー、2-4行目が作品情報、5行目以降がデータ
+        // 古いフォーマット（F列まで）: 1行目がヘッダー、2-4行目が作品情報、5行目以降がデータ
+        
+        if (!rows || rows.length <= 4) {
+            await interaction.editReply(`📝 作品「${title}」の進捗報告はまだありません。\n\n\`/進捗報告\` で最初の進捗を記録してください。`);
             return;
         }
 
-        // データ行のみ抽出（5行目以降）
-        let filteredRows = rows.slice(4).filter(row => row[0] && moment(row[0], 'YYYY-MM-DD', true).isValid());
-        
+        // 5行目以降のデータを取得し、日付が有効なもののみフィルタ
+        let dataRows = rows.slice(4).filter(row => {
+            const date = row[0];
+            return date && moment(date, 'YYYY-MM-DD', true).isValid();
+        });
+
+        console.log(`有効なデータ行数: ${dataRows.length}`); // デバッグログ
+
+        if (dataRows.length === 0) {
+            await interaction.editReply(`📝 作品「${title}」の有効な進捗データがありません。\n\n進捗データに問題がある可能性があります。\n新しく \`/進捗報告\` を実行してください。`);
+            return;
+        }
+
         // 期間フィルタリング
+        let filteredRows = dataRows;
         if (period !== '全期間') {
             let startDate, endDate;
 
@@ -851,10 +873,12 @@ async function handleProgressHistory(interaction) {
                     break;
             }
 
-            filteredRows = filteredRows.filter(row => {
+            filteredRows = dataRows.filter(row => {
                 const rowDate = moment(row[0], 'YYYY-MM-DD');
                 return rowDate.isBetween(startDate, endDate, null, '[]');
             });
+
+            console.log(`期間フィルタ後: ${filteredRows.length}行 (期間: ${period})`); // デバッグログ
         }
 
         // 最新順にソート
@@ -864,14 +888,14 @@ async function handleProgressHistory(interaction) {
         const displayRows = filteredRows.slice(0, limit);
 
         if (displayRows.length === 0) {
-            await interaction.editReply(`📝 指定された期間「${period}」の進捗報告はありません。`);
+            await interaction.editReply(`📝 指定された期間「${period}」の進捗報告はありません。\n\n別の期間を指定するか、\`/進捗報告\` で新しい進捗を記録してください。`);
             return;
         }
 
         // 統計計算
         const totalReports = displayRows.length;
         const totalChars = displayRows.reduce((sum, row) => sum + (parseInt(row[1]) || 0), 0);
-        const totalTime = displayRows.reduce((sum, row) => sum + (parseInt(row[6]) || 0), 0); // G列から時間取得
+        const totalTime = displayRows.reduce((sum, row) => sum + (parseInt(row[6]) || 0), 0);
         const progressTypes = {};
         displayRows.forEach(row => {
             const type = row[5] || '執筆';
@@ -910,34 +934,28 @@ async function handleProgressHistory(interaction) {
             { name: '📈 期間統計', value: statisticsText, inline: false }
         );
 
-        // 進捗履歴詳細（最大15件）
+        // 進捗履歴詳細表示
         let historyText = '';
         const displayLimit = Math.min(displayRows.length, 15);
         
-        // 進捗履歴詳細表示部分も修正
         for (let i = 0; i < displayLimit; i++) {
             const row = displayRows[i];
             const date = moment(row[0]).format('MM/DD');
             const chars = parseInt(row[1]) || 0;
-            const totalChars = parseInt(row[2]) || 0;
+            const totalCharsRow = parseInt(row[2]) || 0;
             const progressRate = parseInt(row[3]) || 0;
             const memo = row[4] || '';
             const progressType = row[5] || '執筆';
-            const workTime = parseInt(row[6]) || 0; // 時間情報取得
+            const workTime = parseInt(row[6]) || 0;
 
             const typeEmoji = {
-                '執筆': '✍️',
-                'プロット作成': '🗺️',
-                'キャラ設定': '👤',
-                'リサーチ': '🔍',
-                '推敲・校正': '✏️',
-                'アイデア出し': '💡',
-                'その他': '⚡'
+                '執筆': '✍️', 'プロット作成': '🗺️', 'キャラ設定': '👤',
+                'リサーチ': '🔍', '推敲・校正': '✏️', 'アイデア出し': '💡', 'その他': '⚡'
             };
 
             let lineText = `${typeEmoji[progressType] || '📝'} **${date}** - ${chars}字`;
             
-           // 時間情報を表示
+            // 時間情報を表示
             if (workTime > 0) {
                 const timeHour = Math.floor(workTime / 60);
                 const timeMin = workTime % 60;
@@ -949,7 +967,7 @@ async function handleProgressHistory(interaction) {
             }
             
             if (chars > 0) {
-                lineText += ` (計${totalChars.toLocaleString()}字, ${progressRate}%)`;
+                lineText += ` (計${totalCharsRow.toLocaleString()}字, ${progressRate}%)`;
             }
             if (memo) {
                 lineText += `\n　💭 ${memo.length > 30 ? memo.substring(0, 30) + '...' : memo}`;
@@ -967,9 +985,11 @@ async function handleProgressHistory(interaction) {
 
         await interaction.editReply({ embeds: [embed] });
 
+        console.log(`進捗履歴表示完了: ${displayRows.length}件表示`); // デバッグログ
+
     } catch (error) {
         console.error('進捗履歴取得エラー:', error);
-        await interaction.editReply('❌ 進捗履歴の取得中にエラーが発生しました。');
+        await interaction.editReply('❌ 進捗履歴の取得中にエラーが発生しました。\n\nスプレッドシートの接続に問題がある可能性があります。\nしばらく待ってから再度お試しください。');
     }
 }
 
