@@ -63,40 +63,45 @@ async function handleInteraction(interaction) {
 
     if (!handler) {
         console.error(`未知のコマンド: ${commandName}`);
-        const reply = { 
-            content: `コマンド「${commandName}」は実装されていません。`, 
-            flags: 64 // MessageFlags.Ephemeral
-        };
         
-        if (interaction.replied || interaction.deferred) {
-            await interaction.followUp(reply);
-        } else {
-            await interaction.reply(reply);
+        try {
+            const reply = { 
+                content: `コマンド「${commandName}」は実装されていません。`, 
+                ephemeral: true
+            };
+            
+            if (!interaction.replied && !interaction.deferred) {
+                await interaction.reply(reply);
+            }
+        } catch (error) {
+            console.error('未知コマンドレスポンス送信失敗:', error);
         }
         return;
     }
 
     try {
+        // ハンドラー実行（各ハンドラー内でdeferReplyを実行）
         await handler(interaction);
     } catch (error) {
         console.error(`コマンド実行エラー (${commandName}):`, error);
-        const reply = { 
-            content: 'コマンドの実行中にエラーが発生しました。しばらく待ってから再度お試しください。', 
-            flags: 64 // MessageFlags.Ephemeral
-        };
-
+        
         try {
-            if (interaction.replied || interaction.deferred) {
-                await interaction.followUp(reply);
-            } else {
-                await interaction.reply(reply);
+            const errorMessage = 'コマンドの実行中にエラーが発生しました。しばらく待ってから再度お試しください。';
+            
+            // インタラクションの状態に応じて適切にレスポンス
+            if (interaction.deferred && !interaction.replied) {
+                await interaction.editReply(errorMessage);
+            } else if (!interaction.replied && !interaction.deferred) {
+                await interaction.reply({ content: errorMessage, ephemeral: true });
             }
+            // replied の場合は何もしない（既にレスポンス済み）
+            
         } catch (followUpError) {
             console.error('エラーレスポンス送信失敗:', followUpError);
+            // Discord側のタイムアウトや重複レスポンスエラーは無視
         }
     }
 }
-
 module.exports = {
     handleInteraction,
     commandHandlers
