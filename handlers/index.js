@@ -1,4 +1,4 @@
-// handlers/index.js の更新版
+// handlers/index.js の修正版
 
 // 基本機能
 const { handlePing, handleSheetsTest } = require('./basic');
@@ -54,9 +54,15 @@ const commandHandlers = {
     'ヘルプ': handleHelp
 };
 
-// インタラクション処理の統合関数
+// インタラクション処理の統合関数（改善版）
 async function handleInteraction(interaction) {
     if (!interaction.isChatInputCommand()) return;
+
+    // タイムアウト対策：最初にインタラクションの有効性をチェック
+    if (!interaction.isRepliable()) {
+        console.log(`インタラクションが期限切れです: ${interaction.commandName}`);
+        return;
+    }
 
     const commandName = interaction.commandName;
     const handler = commandHandlers[commandName];
@@ -65,13 +71,11 @@ async function handleInteraction(interaction) {
         console.error(`未知のコマンド: ${commandName}`);
         
         try {
-            const reply = { 
-                content: `コマンド「${commandName}」は実装されていません。`, 
-                ephemeral: true
-            };
-            
-            if (!interaction.replied && !interaction.deferred) {
-                await interaction.reply(reply);
+            if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
+                await interaction.reply({ 
+                    content: `コマンド「${commandName}」は実装されていません。`, 
+                    ephemeral: true
+                });
             }
         } catch (error) {
             console.error('未知コマンドレスポンス送信失敗:', error);
@@ -79,30 +83,72 @@ async function handleInteraction(interaction) {
         return;
     }
 
+    const startTime = Date.now();
+    console.log(`コマンド実行開始: ${commandName}`);
+
     try {
-        // ハンドラー実行（各ハンドラー内でdeferReplyを実行）
+        // ハンドラー実行（各ハンドラー内でdeferReplyとエラーハンドリングを実行）
         await handler(interaction);
-    } catch (error) {
-        console.error(`コマンド実行エラー (${commandName}):`, error);
         
+        const duration = Date.now() - startTime;
+        console.log(`コマンド実行完了: ${commandName} (${duration}ms)`);
+
+    } catch (error) {
+        const duration = Date.now() - startTime;
+        console.error(`コマンド実行エラー (${commandName}) [${duration}ms]:`, error);
+        
+        // 改善されたエラーハンドリング
         try {
-            const errorMessage = 'コマンドの実行中にエラーが発生しました。しばらく待ってから再度お試しください。';
+            // インタラクションの現在の状態を確認
+            if (!interaction.isRepliable()) {
+                console.log('インタラクションが期限切れのため、エラーレスポンスを送信できません');
+                return;
+            }
+
+            const errorMessage = `❌ コマンドの実行中にエラーが発生しました。\n\n**エラー詳細:**\n${error.message || 'サーバー内部エラー'}\n\nしばらく待ってから再度お試しください。`;
             
-            // インタラクションの状態に応じて適切にレスポンス
             if (interaction.deferred && !interaction.replied) {
                 await interaction.editReply(errorMessage);
             } else if (!interaction.replied && !interaction.deferred) {
-                await interaction.reply({ content: errorMessage, ephemeral: true });
+                await interaction.reply({ 
+                    content: errorMessage, 
+                    ephemeral: true 
+                });
+            } else {
+                // 既にreplied済みの場合はfollowUpを使用
+                await interaction.followUp({ 
+                    content: errorMessage, 
+                    ephemeral: true 
+                });
             }
-            // replied の場合は何もしない（既にレスポンス済み）
             
         } catch (followUpError) {
             console.error('エラーレスポンス送信失敗:', followUpError);
-            // Discord側のタイムアウトや重複レスポンスエラーは無視
+            
+            // Discord API のエラーコードで詳細を分析
+            if (followUpError.code === 10062) {
+                console.log('Unknown interaction - インタラクションが期限切れでした');
+            } else if (followUpError.code === 40060) {
+                console.log('Interaction has already been acknowledged - 既に応答済みでした');
+            } else {
+                console.error('予期しないエラーレスポンス失敗:', followUpError);
+            }
         }
     }
 }
+
+// デバッグ用：インタラクション状態表示関数
+function logInteractionState(interaction, context = '') {
+    console.log(`${context} - インタラクション状態:`);
+    console.log(`  - コマンド: ${interaction.commandName}`);
+    console.log(`  - replied: ${interaction.replied}`);
+    console.log(`  - deferred: ${interaction.deferred}`);
+    console.log(`  - isRepliable: ${interaction.isRepliable()}`);
+    console.log(`  - createdTimestamp: ${new Date(interaction.createdTimestamp).toISOString()}`);
+}
+
 module.exports = {
     handleInteraction,
-    commandHandlers
+    commandHandlers,
+    logInteractionState // デバッグ用
 };
