@@ -3,6 +3,37 @@ const moment = require('moment');
 const { google } = require('googleapis');
 const { findWorkById, getNextWorkId, createWorkSheet, updateStatistics } = require('../utils/database');
 
+// 共通のエラーハンドリング関数
+async function safeReply(interaction, content, options = {}) {
+    try {
+        if (!interaction.isRepliable()) {
+            console.log('インタラクションが応答不可能な状態です');
+            return false;
+        }
+
+        if (interaction.deferred && !interaction.replied) {
+            if (typeof content === 'string') {
+                await interaction.editReply({ content, ...options });
+            } else {
+                await interaction.editReply({ ...content, ...options });
+            }
+        } else if (!interaction.replied && !interaction.deferred) {
+            if (typeof content === 'string') {
+                await interaction.reply({ content, ephemeral: true, ...options });
+            } else {
+                await interaction.reply({ ephemeral: true, ...content, ...options });
+            }
+        } else {
+            console.log('インタラクションは既に処理済みです');
+            return false;
+        }
+        return true;
+    } catch (error) {
+        console.error('レスポンス送信エラー:', error.message);
+        return false;
+    }
+}
+
 // Google Sheets設定を毎回新しく作成する関数
 function getSheets() {
     const auth = new google.auth.GoogleAuth({
@@ -16,9 +47,90 @@ function getSheets() {
     return google.sheets({ version: 'v4', auth });
 }
 
+// recordWorkTime ヘルパー関数（並行処理対応）
+async function recordWorkTime(workTitle, date, timeMinutes, workContent) {
+    try {
+        const sheets = getSheets();
+        const timeSheetName = `${workTitle}_時間記録`;
+
+        // シート存在確認と作成を高速化
+        let sheetExists = true;
+        try {
+            await sheets.spreadsheets.values.get({
+                spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                range: `${timeSheetName}!A1:A1`,
+            });
+        } catch (error) {
+            if (error.code === 400) {
+                sheetExists = false;
+            } else {
+                throw error;
+            }
+        }
+
+        if (!sheetExists) {
+            await sheets.spreadsheets.batchUpdate({
+                spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                resource: {
+                    requests: [{
+                        addSheet: {
+                            properties: {
+                                title: timeSheetName,
+                                sheetType: 'GRID',
+                                gridProperties: { rowCount: 1000, columnCount: 10 }
+                            }
+                        }
+                    }]
+                }
+            });
+
+            await sheets.spreadsheets.values.update({
+                spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                range: `${timeSheetName}!A1:D1`,
+                valueInputOption: 'RAW',
+                resource: { values: [['日付', '作業時間(分)', '作業内容', '累計時間(分)']] }
+            });
+        }
+
+        // 既存データ取得と累計計算
+        const timeResponse = await sheets.spreadsheets.values.get({
+            spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+            range: `${timeSheetName}!A:D`,
+        });
+
+        let totalTime = timeMinutes;
+        if (timeResponse.data.values && timeResponse.data.values.length > 1) {
+            const lastRow = timeResponse.data.values[timeResponse.data.values.length - 1];
+            const lastTotal = parseInt(lastRow[3]) || 0;
+            totalTime = lastTotal + timeMinutes;
+        }
+
+        await sheets.spreadsheets.values.append({
+            spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+            range: `${timeSheetName}!A:D`,
+            valueInputOption: 'RAW',
+            resource: { values: [[date, timeMinutes, workContent, totalTime]] }
+        });
+
+    } catch (error) {
+        console.error('時間記録エラー:', error);
+        // エラーが発生しても進捗報告は成功として扱う
+    }
+}
+
 // 作品登録処理
 async function handleWorkRegistration(interaction) {
-    await interaction.deferReply();
+    if (!interaction.isRepliable()) {
+        console.log('インタラクション期限切れ');
+        return;
+    }
+
+    try {
+        await interaction.deferReply();
+    } catch (deferError) {
+        console.error('deferReply失敗:', deferError);
+        return;
+    }
 
     try {
         const title = interaction.options.getString('タイトル');
@@ -30,7 +142,7 @@ async function handleWorkRegistration(interaction) {
 
         // 日付形式チェック
         if (!moment(deadline, 'YYYY-MM-DD', true).isValid()) {
-            await interaction.editReply('❌ 締切日は YYYY-MM-DD 形式で入力してください。（例: 2025-07-01）');
+            await safeReply(interaction, '❌ 締切日は YYYY-MM-DD 形式で入力してください。（例: 2025-07-01）');
             return;
         }
 
@@ -67,17 +179,27 @@ async function handleWorkRegistration(interaction) {
         if (targetChars) embed.addFields({ name: '目標字数', value: targetChars.toString(), inline: true });
         if (memo) embed.addFields({ name: '備考', value: memo, inline: false });
 
-        await interaction.editReply({ embeds: [embed] });
+        await safeReply(interaction, { embeds: [embed] });
 
     } catch (error) {
         console.error('作品登録エラー:', error);
-        await interaction.editReply('❌ 作品登録中にエラーが発生しました。');
+        await safeReply(interaction, '❌ 作品登録中にエラーが発生しました。');
     }
 }
 
 // 作品一覧表示
 async function handleWorkList(interaction) {
-    await interaction.deferReply();
+    if (!interaction.isRepliable()) {
+        console.log('インタラクション期限切れ');
+        return;
+    }
+
+    try {
+        await interaction.deferReply();
+    } catch (deferError) {
+        console.error('deferReply失敗:', deferError);
+        return;
+    }
 
     try {
         const sheets = getSheets();
@@ -88,7 +210,7 @@ async function handleWorkList(interaction) {
 
         const rows = response.data.values;
         if (!rows || rows.length <= 1) {
-            await interaction.editReply('📚 登録されている作品はありません。');
+            await safeReply(interaction, '📚 登録されている作品はありません。');
             return;
         }
 
@@ -137,17 +259,27 @@ async function handleWorkList(interaction) {
         }
 
         embed.setDescription(description);
-        await interaction.editReply({ embeds: [embed] });
+        await safeReply(interaction, { embeds: [embed] });
 
     } catch (error) {
         console.error('作品一覧取得エラー:', error);
-        await interaction.editReply('❌ 作品一覧の取得中にエラーが発生しました。');
+        await safeReply(interaction, '❌ 作品一覧の取得中にエラーが発生しました。');
     }
 }
 
-// ステータス変更処理
+// ステータス変更処理（改善版）
 async function handleStatusChange(interaction) {
-    await interaction.deferReply();
+    if (!interaction.isRepliable()) {
+        console.log('インタラクション期限切れ');
+        return;
+    }
+
+    try {
+        await interaction.deferReply();
+    } catch (deferError) {
+        console.error('deferReply失敗:', deferError);
+        return;
+    }
 
     try {
         const workId = interaction.options.getInteger('id');
@@ -156,37 +288,46 @@ async function handleStatusChange(interaction) {
         // 作品を検索
         const workData = await findWorkById(workId);
         if (!workData) {
-            await interaction.editReply(`❌ ID ${workId} の作品が見つかりません。`);
+            await safeReply(interaction, `❌ ID ${workId} の作品が見つかりません。`);
             return;
         }
 
         const oldStatus = workData.status;
         const title = workData.title;
-
-        // ステータス更新
         const sheets = getSheets();
-        await sheets.spreadsheets.values.update({
-            spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-            range: `作品管理!J${workData.rowIndex}`,
-            valueInputOption: 'RAW',
-            resource: { values: [[newStatus]] }
-        });
+
+        // 複数の更新を並列実行
+        const updatePromises = [
+            sheets.spreadsheets.values.update({
+                spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                range: `作品管理!J${workData.rowIndex}`,
+                valueInputOption: 'RAW',
+                resource: { values: [[newStatus]] }
+            })
+        ];
 
         // 完了日更新（完了時のみ）
         if (newStatus === '完了') {
             const today = moment().format('YYYY-MM-DD');
-            await sheets.spreadsheets.values.update({
-                spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-                range: `作品管理!I${workData.rowIndex}`,
-                valueInputOption: 'RAW',
-                resource: { values: [[today]] }
-            });
+            updatePromises.push(
+                sheets.spreadsheets.values.update({
+                    spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                    range: `作品管理!I${workData.rowIndex}`,
+                    valueInputOption: 'RAW',
+                    resource: { values: [[today]] }
+                })
+            );
         }
 
         // 着手中になった場合、個別シートを作成
         if (newStatus === '着手中' && oldStatus !== '着手中') {
-            await createWorkSheet(workId, title, workData.targetChars);
+            updatePromises.push(
+                createWorkSheet(workId, title, workData.targetChars)
+            );
         }
+
+        // すべての更新を並列実行
+        await Promise.all(updatePromises);
 
         // 成功メッセージ
         const embed = new EmbedBuilder()
@@ -204,17 +345,27 @@ async function handleStatusChange(interaction) {
             embed.setDescription('✍️ 執筆開始ですね！頑張ってください！個別の進捗管理シートを作成しました。');
         }
 
-        await interaction.editReply({ embeds: [embed] });
+        await safeReply(interaction, { embeds: [embed] });
 
     } catch (error) {
         console.error('ステータス変更エラー:', error);
-        await interaction.editReply('❌ ステータス変更中にエラーが発生しました。');
+        await safeReply(interaction, '❌ ステータス変更中にエラーが発生しました。');
     }
 }
 
-// 進捗報告処理（修正版）
+// 進捗報告処理（改善版）
 async function handleProgressReport(interaction) {
-    await interaction.deferReply();
+    if (!interaction.isRepliable()) {
+        console.log('インタラクション期限切れ');
+        return;
+    }
+
+    try {
+        await interaction.deferReply();
+    } catch (deferError) {
+        console.error('deferReply失敗:', deferError);
+        return;
+    }
 
     try {
         const workIdStr = interaction.options.getString('作品');
@@ -229,12 +380,12 @@ async function handleProgressReport(interaction) {
         // 作品を検索
         const workData = await findWorkById(workId);
         if (!workData) {
-            await interaction.editReply(`❌ 選択された作品が見つかりません。`);
+            await safeReply(interaction, `❌ 選択された作品が見つかりません。`);
             return;
         }
 
         if (workData.status !== '着手中') {
-            await interaction.editReply('❌ この作品は「着手中」ステータスではありません。\n\n`/ステータス変更` で「着手中」に変更してから進捗報告をしてください。');
+            await safeReply(interaction, '❌ この作品は「着手中」ステータスではありません。\n\n`/ステータス変更` で「着手中」に変更してから進捗報告をしてください。');
             return;
         }
 
@@ -374,48 +525,48 @@ async function handleProgressReport(interaction) {
             embed.addFields({ name: 'メモ', value: memo, inline: false });
         }
 
-        await interaction.editReply({ embeds: [embed] });
+        await safeReply(interaction, { embeds: [embed] });
         console.log('進捗報告レスポンス送信完了');
 
     } catch (error) {
         console.error('進捗報告エラー:', error);
         
-        try {
-            const errorMessage = '❌ 進捗報告中にエラーが発生しました。\n\n' +
-                                '• 作品が「着手中」ステータスか確認してください\n' +
-                                '• しばらく待ってから再度お試しください';
-            
-            if (interaction.deferred && !interaction.replied) {
-                await interaction.editReply(errorMessage);
-            } else if (!interaction.replied) {
-                await interaction.reply({ content: errorMessage, ephemeral: true });
-            }
-        } catch (replyError) {
-            console.error('エラーメッセージ送信失敗:', replyError);
-        }
+        const errorMessage = '❌ 進捗報告中にエラーが発生しました。\n\n' +
+                            '• 作品が「着手中」ステータスか確認してください\n' +
+                            '• しばらく待ってから再度お試しください';
+        await safeReply(interaction, errorMessage);
     }
 }
 
 // 作業時間記録処理
 async function handleTimeRecord(interaction) {
-    await interaction.deferReply();
+    if (!interaction.isRepliable()) {
+        console.log('インタラクション期限切れ');
+        return;
+    }
 
     try {
-        const workIdStr = interaction.options.getString('作品'); // 変更
+        await interaction.deferReply();
+    } catch (deferError) {
+        console.error('deferReply失敗:', deferError);
+        return;
+    }
+
+    try {
+        const workIdStr = interaction.options.getString('作品');
         const workId = parseInt(workIdStr);
         const workTime = interaction.options.getInteger('時間');
         const workContent = interaction.options.getString('作業内容') || '';
 
-
         // 作品を検索
         const workData = await findWorkById(workId);
         if (!workData) {
-            await interaction.editReply(`❌ ID ${workId} の作品が見つかりません。`);
+            await safeReply(interaction, `❌ 選択された作品が見つかりません。`);
             return;
         }
 
         if (workData.status !== '着手中') {
-            await interaction.editReply('❌ この作品は「着手中」ステータスではありません。');
+            await safeReply(interaction, '❌ この作品は「着手中」ステータスではありません。');
             return;
         }
 
@@ -489,7 +640,6 @@ async function handleTimeRecord(interaction) {
         });
 
         // 成功メッセージ
-        const { EmbedBuilder } = require('discord.js');
         const embed = new EmbedBuilder()
             .setColor(0x00ff00)
             .setTitle('⏱️ 作業時間記録完了')
@@ -514,463 +664,27 @@ async function handleTimeRecord(interaction) {
             });
         }
 
-        await interaction.editReply({ embeds: [embed] });
+        await safeReply(interaction, { embeds: [embed] });
 
     } catch (error) {
         console.error('時間記録エラー:', error);
-        await interaction.editReply('❌ 時間記録中にエラーが発生しました。');
+        await safeReply(interaction, '❌ 時間記録中にエラーが発生しました。');
     }
 }
 
-// 進捗グラフ表示処理
-// 進捗グラフ処理の修正
-async function handleProgressGraph(interaction) {
-    await interaction.deferReply();
-
-    try {
-        const workIdStr = interaction.options.getString('作品'); // 変更
-        const workId = parseInt(workIdStr);
-        const period = interaction.options.getString('期間') || '今月';
-
-        // 作品を検索
-        const workData = await findWorkById(workId);
-        if (!workData) {
-            await interaction.editReply(`❌ ID ${workId} の作品が見つかりません。`);
-            return;
-        }
-
-        const title = workData.title;
-        const targetChars = workData.targetChars || 0;
-        const sheets = getSheets();
-
-        // 進捗データ取得
-        let response;
-        try {
-            response = await sheets.spreadsheets.values.get({
-                spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-                range: `${title}!A:F`,
-            });
-        } catch (error) {
-            if (error.code === 400) {
-                await interaction.editReply(`❌ 作品「${title}」の進捗データが見つかりません。`);
-                return;
-            }
-            throw error;
-        }
-
-        const rows = response.data.values;
-        if (!rows || rows.length <= 4) {
-            await interaction.editReply(`📊 作品「${title}」の進捗データがありません。`);
-            return;
-        }
-
-        // データ行のみ抽出
-        const dataRows = rows.slice(4).filter(row => row[0] && moment(row[0], 'YYYY-MM-DD', true).isValid());
-
-        // 期間フィルタリング
-        let startDate, endDate;
-
-        switch (period) {
-            case '今週':
-                startDate = moment().startOf('week');
-                endDate = moment().endOf('week');
-                break;
-            case '今月':
-                startDate = moment().startOf('month');
-                endDate = moment().endOf('month');
-                break;
-            case '過去30日':
-                startDate = moment().subtract(30, 'days');
-                endDate = moment();
-                break;
-            case '全期間':
-                if (dataRows.length > 0) {
-                    startDate = moment(dataRows[0][0]);
-                    endDate = moment();
-                } else {
-                    startDate = moment();
-                    endDate = moment();
-                }
-                break;
-        }
-
-        const filteredRows = dataRows.filter(row => {
-            const rowDate = moment(row[0], 'YYYY-MM-DD');
-            return rowDate.isBetween(startDate, endDate, null, '[]');
-        });
-
-        if (filteredRows.length === 0) {
-            await interaction.editReply(`📊 指定期間「${period}」の進捗データがありません。`);
-            return;
-        }
-
-        // 日別集計
-        const dailyData = {};
-        filteredRows.forEach(row => {
-            const date = row[0];
-            const chars = parseInt(row[1]) || 0;
-            const totalChars = parseInt(row[2]) || 0;
-            
-            if (!dailyData[date]) {
-                dailyData[date] = { chars: 0, totalChars: 0 };
-            }
-            dailyData[date].chars += chars;
-            dailyData[date].totalChars = Math.max(dailyData[date].totalChars, totalChars);
-        });
-
-        // 簡易グラフ作成
-        const { EmbedBuilder } = require('discord.js');
-        const embed = new EmbedBuilder()
-            .setColor(0x4ecdc4)
-            .setTitle(`📊 進捗グラフ - ${title}`)
-            .setDescription(`期間: ${period}`)
-            .setTimestamp();
-
-        let graphText = '';
-        const maxChars = Math.max(...Object.values(dailyData).map(d => d.chars));
-        const scale = maxChars > 0 ? 20 / maxChars : 1; // 最大20文字幅
-
-        Object.entries(dailyData)
-            .sort(([a], [b]) => moment(a).unix() - moment(b).unix())
-            .slice(-14) // 最新14日分
-            .forEach(([date, data]) => {
-                const barLength = Math.max(1, Math.round(data.chars * scale));
-                const bar = '█'.repeat(barLength);
-                const dateStr = moment(date).format('MM/DD');
-                const progressRate = targetChars > 0 ? Math.round((data.totalChars / targetChars) * 100) : 0;
-                
-                graphText += `${dateStr} ${bar} ${data.chars}字`;
-                if (targetChars > 0) {
-                    graphText += ` (${progressRate}%)`;
-                }
-                graphText += '\n';
-            });
-
-        if (graphText) {
-            embed.addFields({ name: '📈 日別執筆字数', value: `\`\`\`${graphText}\`\`\``, inline: false });
-        }
-
-        // 統計情報
-        const totalPeriodChars = Object.values(dailyData).reduce((sum, d) => sum + d.chars, 0);
-        const avgChars = Math.round(totalPeriodChars / Object.keys(dailyData).length);
-        const maxDayChars = Math.max(...Object.values(dailyData).map(d => d.chars));
-        
-        embed.addFields({
-            name: '📊 期間統計',
-            value: `合計: ${totalPeriodChars.toLocaleString()}字\n平均: ${avgChars}字/日\n最高: ${maxDayChars}字/日`,
-            inline: true
-        });
-
-        if (targetChars > 0) {
-            const currentTotal = Math.max(...Object.values(dailyData).map(d => d.totalChars));
-            const progressRate = Math.round((currentTotal / targetChars) * 100);
-            embed.addFields({
-                name: '🎯 進捗状況',
-                value: `現在: ${currentTotal.toLocaleString()}字\n目標: ${targetChars.toLocaleString()}字\n進捗率: ${progressRate}%`,
-                inline: true
-            });
-        }
-
-        await interaction.editReply({ embeds: [embed] });
-
-    } catch (error) {
-        console.error('進捗グラフ取得エラー:', error);
-        await interaction.editReply('❌ 進捗グラフの表示中にエラーが発生しました。');
-    }
-}
-
-// 時間統計表示処理
-// 時間統計表示処理（完全版）
-async function handleTimeStatistics(interaction) {
-    await interaction.deferReply();
-
-    try {
-        const workIdStr = interaction.options.getString('作品'); // 作品選択（任意）
-        const period = interaction.options.getString('期間') || '今月';
-
-        // 期間設定
-        let startDate, endDate;
-        switch (period) {
-            case '今週':
-                startDate = moment().startOf('week');
-                endDate = moment().endOf('week');
-                break;
-            case '今月':
-                startDate = moment().startOf('month');
-                endDate = moment().endOf('month');
-                break;
-            case '先週':
-                startDate = moment().subtract(1, 'week').startOf('week');
-                endDate = moment().subtract(1, 'week').endOf('week');
-                break;
-            case '先月':
-                startDate = moment().subtract(1, 'month').startOf('month');
-                endDate = moment().subtract(1, 'month').endOf('month');
-                break;
-        }
-
-        const sheets = getSheets();
-        const { EmbedBuilder } = require('discord.js');
-
-        if (workIdStr) {
-            // 特定作品の時間統計
-            const workId = parseInt(workIdStr);
-            const workData = await findWorkById(workId);
-            if (!workData) {
-                await interaction.editReply(`❌ 選択された作品が見つかりません。`);
-                return;
-            }
-
-            const timeSheetName = `${workData.title}_時間記録`;
-            let response;
-            try {
-                response = await sheets.spreadsheets.values.get({
-                    spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-                    range: `${timeSheetName}!A:D`,
-                });
-            } catch (error) {
-                await interaction.editReply(`❌ 作品「${workData.title}」の時間記録が見つかりません。\n\n時間記録をするには：\n• \`/進捗報告\` で作業時間を入力\n• \`/時間記録\` で時間のみ記録\n\nいずれかの方法で記録してください。`);
-                return;
-            }
-
-            const rows = response.data.values;
-            if (!rows || rows.length <= 1) {
-                await interaction.editReply(`⏱️ 作品「${workData.title}」の時間記録はまだありません。\n\n\`/進捗報告\` または \`/時間記録\` で作業時間を記録してください。`);
-                return;
-            }
-
-            // 期間内のデータを集計
-            let totalTime = 0;
-            let workDays = 0;
-            const dailyTimes = {};
-            const workContents = [];
-
-            rows.slice(1).forEach(row => {
-                const date = moment(row[0], 'YYYY-MM-DD');
-                if (date.isBetween(startDate, endDate, null, '[]')) {
-                    const time = parseInt(row[1]) || 0;
-                    const content = row[2] || '';
-                    totalTime += time;
-                    workDays++;
-                    
-                    if (!dailyTimes[row[0]]) {
-                        dailyTimes[row[0]] = 0;
-                    }
-                    dailyTimes[row[0]] += time;
-                    
-                    if (content) {
-                        workContents.push(content);
-                    }
-                }
-            });
-
-            if (totalTime === 0) {
-                await interaction.editReply(`⏱️ 期間「${period}」に作品「${workData.title}」の時間記録はありません。`);
-                return;
-            }
-
-            const avgTime = workDays > 0 ? Math.round(totalTime / workDays) : 0;
-            const totalHours = Math.floor(totalTime / 60);
-            const totalMinutes = totalTime % 60;
-            const avgHours = Math.floor(avgTime / 60);
-            const avgMinutes = avgTime % 60;
-
-            // 最大・最小作業時間
-            const dailyTimeValues = Object.values(dailyTimes);
-            const maxTime = Math.max(...dailyTimeValues);
-            const minTime = Math.min(...dailyTimeValues);
-
-            const embed = new EmbedBuilder()
-                .setColor(0xff6b6b)
-                .setTitle(`⏱️ 時間統計 - ${workData.title}`)
-                .setDescription(`期間: ${period} (${startDate.format('MM/DD')}〜${endDate.format('MM/DD')})`)
-                .setTimestamp();
-
-            // 基本統計
-            embed.addFields(
-                { name: '📊 基本統計', value: `**総作業時間**: ${totalHours}時間${totalMinutes}分\n**作業日数**: ${workDays}日\n**平均時間**: ${avgHours}時間${avgMinutes}分/日`, inline: false }
-            );
-
-            // 詳細統計
-            if (dailyTimeValues.length > 1) {
-                const maxHours = Math.floor(maxTime / 60);
-                const maxMinutes = maxTime % 60;
-                const minHours = Math.floor(minTime / 60);
-                const minMinutes = minTime % 60;
-
-                embed.addFields(
-                    { name: '📈 詳細統計', value: `**最長作業**: ${maxHours}時間${maxMinutes}分\n**最短作業**: ${minHours}時間${minMinutes}分\n**作業継続率**: ${Math.round((workDays / endDate.diff(startDate, 'days')) * 100)}%`, inline: true }
-                );
-            }
-
-            // 執筆効率（字数データがある場合）
-            if (workData.totalChars > 0 && totalTime > 0) {
-                const efficiency = Math.round(workData.totalChars / (totalTime / 60));
-                embed.addFields({ 
-                    name: '✍️ 執筆効率', 
-                    value: `**現在の効率**: ${efficiency}字/時間\n**総字数**: ${workData.totalChars.toLocaleString()}字`, 
-                    inline: true 
-                });
-            }
-
-            // 作業内容サンプル（最新5件）
-            if (workContents.length > 0) {
-                const recentContents = workContents.slice(-5).reverse();
-                const contentText = recentContents.map(content => 
-                    `• ${content.length > 20 ? content.substring(0, 20) + '...' : content}`
-                ).join('\n');
-                
-                embed.addFields({ 
-                    name: '📝 最近の作業内容', 
-                    value: contentText, 
-                    inline: false 
-                });
-            }
-
-            // 週間パターン分析（今月の場合のみ）
-            if (period === '今月' && workDays >= 7) {
-                const weekdayTimes = {};
-                Object.entries(dailyTimes).forEach(([date, time]) => {
-                    const weekday = moment(date).format('ddd');
-                    if (!weekdayTimes[weekday]) weekdayTimes[weekday] = [];
-                    weekdayTimes[weekday].push(time);
-                });
-
-                let patternText = '';
-                ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].forEach(day => {
-                    if (weekdayTimes[day]) {
-                        const avgDayTime = Math.round(weekdayTimes[day].reduce((a, b) => a + b, 0) / weekdayTimes[day].length);
-                        const avgDayHours = Math.floor(avgDayTime / 60);
-                        const avgDayMinutes = avgDayTime % 60;
-                        patternText += `${day}: ${avgDayHours}h${avgDayMinutes}m\n`;
-                    }
-                });
-
-                if (patternText) {
-                    embed.addFields({ 
-                        name: '📅 曜日別平均', 
-                        value: patternText, 
-                        inline: true 
-                    });
-                }
-            }
-
-            await interaction.editReply({ embeds: [embed] });
-
-        } else {
-            // 全作品の時間統計概要
-            const allWorks = await getAllWorks();
-            const activeWorks = allWorks.filter(work => work.status === '着手中');
-            
-            if (activeWorks.length === 0) {
-                await interaction.editReply(`⏱️ 現在着手中の作品がありません。\n\n\`/作品登録\` で作品を登録し、\`/ステータス変更\` で「着手中」にしてから時間記録を始めてください。`);
-                return;
-            }
-
-            let totalAllTime = 0;
-            let totalWorkDays = 0;
-            const workSummaries = [];
-
-            for (const work of activeWorks) {
-                try {
-                    const timeSheetName = `${work.title}_時間記録`;
-                    const response = await sheets.spreadsheets.values.get({
-                        spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-                        range: `${timeSheetName}!A:D`,
-                    });
-
-                    const rows = response.data.values;
-                    if (rows && rows.length > 1) {
-                        let workTotalTime = 0;
-                        let workDays = 0;
-
-                        rows.slice(1).forEach(row => {
-                            const date = moment(row[0], 'YYYY-MM-DD');
-                            if (date.isBetween(startDate, endDate, null, '[]')) {
-                                const time = parseInt(row[1]) || 0;
-                                workTotalTime += time;
-                                workDays++;
-                            }
-                        });
-
-                        if (workTotalTime > 0) {
-                            totalAllTime += workTotalTime;
-                            totalWorkDays += workDays;
-                            
-                            const workHours = Math.floor(workTotalTime / 60);
-                            const workMinutes = workTotalTime % 60;
-                            
-                            workSummaries.push({
-                                title: work.title,
-                                time: workTotalTime,
-                                days: workDays,
-                                display: `${workHours}h${workMinutes}m (${workDays}日)`
-                            });
-                        }
-                    }
-                } catch (error) {
-                    // 時間記録シートがない作品はスキップ
-                    continue;
-                }
-            }
-
-            if (totalAllTime === 0) {
-                await interaction.editReply(`⏱️ 期間「${period}」に時間記録はありません。\n\n\`/進捗報告\` または \`/時間記録\` で作業時間を記録してください。`);
-                return;
-            }
-
-            // 作品別で時間順にソート
-            workSummaries.sort((a, b) => b.time - a.time);
-
-            const totalHours = Math.floor(totalAllTime / 60);
-            const totalMinutes = totalAllTime % 60;
-            const avgTime = totalWorkDays > 0 ? Math.round(totalAllTime / totalWorkDays) : 0;
-            const avgHours = Math.floor(avgTime / 60);
-            const avgMinutes = avgTime % 60;
-
-            const embed = new EmbedBuilder()
-                .setColor(0xff6b6b)
-                .setTitle(`⏱️ 全作品時間統計`)
-                .setDescription(`期間: ${period} (${startDate.format('MM/DD')}〜${endDate.format('MM/DD')})`)
-                .addFields(
-                    { name: '📊 全体統計', value: `**総作業時間**: ${totalHours}時間${totalMinutes}分\n**総作業日数**: ${totalWorkDays}日\n**平均時間**: ${avgHours}時間${avgMinutes}分/日\n**活動作品数**: ${workSummaries.length}作品`, inline: false }
-                )
-                .setTimestamp();
-
-            // 作品別詳細（上位10作品まで）
-            if (workSummaries.length > 0) {
-                const workListText = workSummaries.slice(0, 10).map((work, index) => 
-                    `${index + 1}. **${work.title}** - ${work.display}`
-                ).join('\n');
-
-                embed.addFields({ 
-                    name: '📚 作品別時間', 
-                    value: workListText, 
-                    inline: false 
-                });
-
-                if (workSummaries.length > 10) {
-                    embed.addFields({ 
-                        name: '📝 その他', 
-                        value: `他${workSummaries.length - 10}作品`, 
-                        inline: false 
-                    });
-                }
-            }
-
-            await interaction.editReply({ embeds: [embed] });
-        }
-
-    } catch (error) {
-        console.error('時間統計取得エラー:', error);
-        await interaction.editReply('❌ 時間統計の取得中にエラーが発生しました。');
-    }
-}
-
-// handlers/work.js の handleProgressHistory 関数を修正
-
+// 進捗履歴表示処理
 async function handleProgressHistory(interaction) {
-    await interaction.deferReply();
+    if (!interaction.isRepliable()) {
+        console.log('インタラクション期限切れ');
+        return;
+    }
+
+    try {
+        await interaction.deferReply();
+    } catch (deferError) {
+        console.error('deferReply失敗:', deferError);
+        return;
+    }
 
     try {
         const workIdStr = interaction.options.getString('作品');
@@ -981,14 +695,14 @@ async function handleProgressHistory(interaction) {
         // 作品を検索
         const workData = await findWorkById(workId);
         if (!workData) {
-            await interaction.editReply(`❌ 選択された作品が見つかりません。`);
+            await safeReply(interaction, `❌ 選択された作品が見つかりません。`);
             return;
         }
 
         const title = workData.title;
         const sheets = getSheets();
 
-        console.log(`進捗履歴取得開始: 作品「${title}」`); // デバッグログ
+        console.log(`進捗履歴取得開始: 作品「${title}」`);
 
         // 個別シートから進捗履歴を取得
         let response;
@@ -997,23 +711,22 @@ async function handleProgressHistory(interaction) {
                 spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
                 range: `'${title}'!A:G`,
             });
-            console.log(`シートデータ取得成功: ${response.data.values?.length || 0}行`); // デバッグログ
+            console.log(`シートデータ取得成功: ${response.data.values?.length || 0}行`);
         } catch (error) {
             console.error('シート取得エラー:', error);
             if (error.code === 400 || error.message?.includes('Unable to parse range')) {
-                await interaction.editReply(`❌ 作品「${title}」の進捗シートが見つかりません。\n\nまだ進捗報告がされていない可能性があります。\n\`/進捗報告\` で進捗を記録してください。`);
+                await safeReply(interaction, `❌ 作品「${title}」の進捗シートが見つかりません。\n\nまだ進捗報告がされていない可能性があります。\n\`/進捗報告\` で進捗を記録してください。`);
                 return;
             }
             throw error;
         }
 
         const rows = response.data.values;
-        console.log(`取得した行数: ${rows?.length || 0}`); // デバッグログ
+        console.log(`取得した行数: ${rows?.length || 0}`);
 
         // ヘッダー行を除いてデータ行のみ抽出
-        // 修正: 1-3行目がヘッダー、4行目以降がデータ
         if (!rows || rows.length <= 3) {
-            await interaction.editReply(`📝 作品「${title}」の進捗報告はまだありません。\n\n\`/進捗報告\` で最初の進捗を記録してください。`);
+            await safeReply(interaction, `📝 作品「${title}」の進捗報告はまだありません。\n\n\`/進捗報告\` で最初の進捗を記録してください。`);
             return;
         }
 
@@ -1023,10 +736,10 @@ async function handleProgressHistory(interaction) {
             return date && moment(date, 'YYYY-MM-DD', true).isValid();
         });
 
-        console.log(`有効なデータ行数: ${dataRows.length}`); // デバッグログ
+        console.log(`有効なデータ行数: ${dataRows.length}`);
 
         if (dataRows.length === 0) {
-            await interaction.editReply(`📝 作品「${title}」の有効な進捗データがありません。\n\n進捗データに問題がある可能性があります。\n新しく \`/進捗報告\` を実行してください。`);
+            await safeReply(interaction, `📝 作品「${title}」の有効な進捗データがありません。\n\n進捗データに問題がある可能性があります。\n新しく \`/進捗報告\` を実行してください。`);
             return;
         }
 
@@ -1059,7 +772,7 @@ async function handleProgressHistory(interaction) {
                 return rowDate.isBetween(startDate, endDate, null, '[]');
             });
 
-            console.log(`期間フィルタ後: ${filteredRows.length}行 (期間: ${period})`); // デバッグログ
+            console.log(`期間フィルタ後: ${filteredRows.length}行 (期間: ${period})`);
         }
 
         // 最新順にソート
@@ -1069,7 +782,7 @@ async function handleProgressHistory(interaction) {
         const displayRows = filteredRows.slice(0, limit);
 
         if (displayRows.length === 0) {
-            await interaction.editReply(`📝 指定された期間「${period}」の進捗報告はありません。\n\n別の期間を指定するか、\`/進捗報告\` で新しい進捗を記録してください。`);
+            await safeReply(interaction, `📝 指定された期間「${period}」の進捗報告はありません。\n\n別の期間を指定するか、\`/進捗報告\` で新しい進捗を記録してください。`);
             return;
         }
 
@@ -1084,7 +797,6 @@ async function handleProgressHistory(interaction) {
         });
 
         // Embed作成
-        const { EmbedBuilder } = require('discord.js');
         const embed = new EmbedBuilder()
             .setColor(0x0099ff)
             .setTitle(`📊 進捗履歴 - ${title}`)
@@ -1164,107 +876,447 @@ async function handleProgressHistory(interaction) {
 
         embed.addFields({ name: '📝 進捗履歴', value: historyText, inline: false });
 
-        await interaction.editReply({ embeds: [embed] });
+        await safeReply(interaction, { embeds: [embed] });
 
-        console.log(`進捗履歴表示完了: ${displayRows.length}件表示`); // デバッグログ
+        console.log(`進捗履歴表示完了: ${displayRows.length}件表示`);
 
     } catch (error) {
         console.error('進捗履歴取得エラー:', error);
-        await interaction.editReply('❌ 進捗履歴の取得中にエラーが発生しました。\n\nスプレッドシートの接続に問題がある可能性があります。\nしばらく待ってから再度お試しください。');
+        await safeReply(interaction, '❌ 進捗履歴の取得中にエラーが発生しました。\n\nスプレッドシートの接続に問題がある可能性があります。\nしばらく待ってから再度お試しください。');
     }
 }
 
-// recordWorkTime ヘルパー関数（既存のものをそのまま使用）
-async function recordWorkTime(workTitle, date, timeMinutes, workContent) {
-    try {
-        const sheets = getSheets();
-        const timeSheetName = `${workTitle}_時間記録`;
+// 進捗グラフ表示処理
+async function handleProgressGraph(interaction) {
+    if (!interaction.isRepliable()) {
+        console.log('インタラクション期限切れ');
+        return;
+    }
 
-        // シート存在確認を高速化
-        let sheetExists = true;
+    try {
+        await interaction.deferReply();
+    } catch (deferError) {
+        console.error('deferReply失敗:', deferError);
+        return;
+    }
+
+    try {
+        const workIdStr = interaction.options.getString('作品');
+        const workId = parseInt(workIdStr);
+        const period = interaction.options.getString('期間') || '今月';
+
+        // 作品を検索
+        const workData = await findWorkById(workId);
+        if (!workData) {
+            await safeReply(interaction, `❌ 選択された作品が見つかりません。`);
+            return;
+        }
+
+        const title = workData.title;
+        const targetChars = workData.targetChars || 0;
+        const sheets = getSheets();
+
+        // 進捗データ取得
+        let response;
         try {
-            await sheets.spreadsheets.values.get({
+            response = await sheets.spreadsheets.values.get({
                 spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-                range: `${timeSheetName}!A1:A1`,
+                range: `${title}!A:F`,
             });
         } catch (error) {
             if (error.code === 400) {
-                sheetExists = false;
-            } else {
-                throw error;
+                await safeReply(interaction, `❌ 作品「${title}」の進捗データが見つかりません。`);
+                return;
             }
+            throw error;
         }
 
-        // シート作成（必要な場合のみ）
-        if (!sheetExists) {
-            await sheets.spreadsheets.batchUpdate({
-                spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-                resource: {
-                    requests: [{
-                        addSheet: {
-                            properties: {
-                                title: timeSheetName,
-                                sheetType: 'GRID',
-                                gridProperties: { rowCount: 1000, columnCount: 10 }
-                            }
-                        }
-                    }]
+        const rows = response.data.values;
+        if (!rows || rows.length <= 3) {
+            await safeReply(interaction, `📊 作品「${title}」の進捗データがありません。`);
+            return;
+        }
+
+        // データ行のみ抽出
+        const dataRows = rows.slice(3).filter(row => row[0] && moment(row[0], 'YYYY-MM-DD', true).isValid());
+
+        // 期間フィルタリング
+        let startDate, endDate;
+
+        switch (period) {
+            case '今週':
+                startDate = moment().startOf('week');
+                endDate = moment().endOf('week');
+                break;
+            case '今月':
+                startDate = moment().startOf('month');
+                endDate = moment().endOf('month');
+                break;
+            case '過去30日':
+                startDate = moment().subtract(30, 'days');
+                endDate = moment();
+                break;
+            case '全期間':
+                if (dataRows.length > 0) {
+                    startDate = moment(dataRows[0][0]);
+                    endDate = moment();
+                } else {
+                    startDate = moment();
+                    endDate = moment();
+                }
+                break;
+        }
+
+        const filteredRows = dataRows.filter(row => {
+            const rowDate = moment(row[0], 'YYYY-MM-DD');
+            return rowDate.isBetween(startDate, endDate, null, '[]');
+        });
+
+        if (filteredRows.length === 0) {
+            await safeReply(interaction, `📊 指定期間「${period}」の進捗データがありません。`);
+            return;
+        }
+
+        // 日別集計
+        const dailyData = {};
+        filteredRows.forEach(row => {
+            const date = row[0];
+            const chars = parseInt(row[1]) || 0;
+            const totalChars = parseInt(row[2]) || 0;
+            
+            if (!dailyData[date]) {
+                dailyData[date] = { chars: 0, totalChars: 0 };
+            }
+            dailyData[date].chars += chars;
+            dailyData[date].totalChars = Math.max(dailyData[date].totalChars, totalChars);
+        });
+
+        // 簡易グラフ作成
+        const embed = new EmbedBuilder()
+            .setColor(0x4ecdc4)
+            .setTitle(`📊 進捗グラフ - ${title}`)
+            .setDescription(`期間: ${period}`)
+            .setTimestamp();
+
+        let graphText = '';
+        const maxChars = Math.max(...Object.values(dailyData).map(d => d.chars));
+        const scale = maxChars > 0 ? 20 / maxChars : 1; // 最大20文字幅
+
+        Object.entries(dailyData)
+            .sort(([a], [b]) => moment(a).unix() - moment(b).unix())
+            .slice(-14) // 最新14日分
+            .forEach(([date, data]) => {
+                const barLength = Math.max(1, Math.round(data.chars * scale));
+                const bar = '█'.repeat(barLength);
+                const dateStr = moment(date).format('MM/DD');
+                const progressRate = targetChars > 0 ? Math.round((data.totalChars / targetChars) * 100) : 0;
+                
+                graphText += `${dateStr} ${bar} ${data.chars}字`;
+                if (targetChars > 0) {
+                    graphText += ` (${progressRate}%)`;
+                }
+                graphText += '\n';
+            });
+
+        if (graphText) {
+            embed.addFields({ name: '📈 日別執筆字数', value: `\`\`\`${graphText}\`\`\``, inline: false });
+        }
+
+        // 統計情報
+        const totalPeriodChars = Object.values(dailyData).reduce((sum, d) => sum + d.chars, 0);
+        const avgChars = Math.round(totalPeriodChars / Object.keys(dailyData).length);
+        const maxDayChars = Math.max(...Object.values(dailyData).map(d => d.chars));
+        
+        embed.addFields({
+            name: '📊 期間統計',
+            value: `合計: ${totalPeriodChars.toLocaleString()}字\n平均: ${avgChars}字/日\n最高: ${maxDayChars}字/日`,
+            inline: true
+        });
+
+        if (targetChars > 0) {
+            const currentTotal = Math.max(...Object.values(dailyData).map(d => d.totalChars));
+            const progressRate = Math.round((currentTotal / targetChars) * 100);
+            embed.addFields({
+                name: '🎯 進捗状況',
+                value: `現在: ${currentTotal.toLocaleString()}字\n目標: ${targetChars.toLocaleString()}字\n進捗率: ${progressRate}%`,
+                inline: true
+            });
+        }
+
+        await safeReply(interaction, { embeds: [embed] });
+
+    } catch (error) {
+        console.error('進捗グラフ取得エラー:', error);
+        await safeReply(interaction, '❌ 進捗グラフの表示中にエラーが発生しました。');
+    }
+}
+
+// 時間統計表示処理
+async function handleTimeStatistics(interaction) {
+    if (!interaction.isRepliable()) {
+        console.log('インタラクション期限切れ');
+        return;
+    }
+
+    try {
+        await interaction.deferReply();
+    } catch (deferError) {
+        console.error('deferReply失敗:', deferError);
+        return;
+    }
+
+    try {
+        const workIdStr = interaction.options.getString('作品'); // 作品選択（任意）
+        const period = interaction.options.getString('期間') || '今月';
+
+        // 期間設定
+        let startDate, endDate;
+        switch (period) {
+            case '今週':
+                startDate = moment().startOf('week');
+                endDate = moment().endOf('week');
+                break;
+            case '今月':
+                startDate = moment().startOf('month');
+                endDate = moment().endOf('month');
+                break;
+            case '先週':
+                startDate = moment().subtract(1, 'week').startOf('week');
+                endDate = moment().subtract(1, 'week').endOf('week');
+                break;
+            case '先月':
+                startDate = moment().subtract(1, 'month').startOf('month');
+                endDate = moment().subtract(1, 'month').endOf('month');
+                break;
+        }
+
+        const sheets = getSheets();
+
+        if (workIdStr) {
+            // 特定作品の時間統計
+            const workId = parseInt(workIdStr);
+            const workData = await findWorkById(workId);
+            if (!workData) {
+                await safeReply(interaction, `❌ 選択された作品が見つかりません。`);
+                return;
+            }
+
+            const timeSheetName = `${workData.title}_時間記録`;
+            let response;
+            try {
+                response = await sheets.spreadsheets.values.get({
+                    spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                    range: `${timeSheetName}!A:D`,
+                });
+            } catch (error) {
+                await safeReply(interaction, `❌ 作品「${workData.title}」の時間記録が見つかりません。\n\n時間記録をするには：\n• \`/進捗報告\` で作業時間を入力\n• \`/時間記録\` で時間のみ記録\n\nいずれかの方法で記録してください。`);
+                return;
+            }
+
+            const rows = response.data.values;
+            if (!rows || rows.length <= 1) {
+                await safeReply(interaction, `⏱️ 作品「${workData.title}」の時間記録はまだありません。\n\n\`/進捗報告\` または \`/時間記録\` で作業時間を記録してください。`);
+                return;
+            }
+
+            // 期間内のデータを集計
+            let totalTime = 0;
+            let workDays = 0;
+            const dailyTimes = {};
+            const workContents = [];
+
+            rows.slice(1).forEach(row => {
+                const date = moment(row[0], 'YYYY-MM-DD');
+                if (date.isBetween(startDate, endDate, null, '[]')) {
+                    const time = parseInt(row[1]) || 0;
+                    const content = row[2] || '';
+                    totalTime += time;
+                    workDays++;
+                    
+                    if (!dailyTimes[row[0]]) {
+                        dailyTimes[row[0]] = 0;
+                    }
+                    dailyTimes[row[0]] += time;
+                    
+                    if (content) {
+                        workContents.push(content);
+                    }
                 }
             });
 
-            // ヘッダー追加
-            await sheets.spreadsheets.values.update({
-                spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-                range: `${timeSheetName}!A1:D1`,
-                valueInputOption: 'RAW',
-                resource: { values: [['日付', '作業時間(分)', '作業内容', '累計時間(分)']] }
-            });
-        }
+            if (totalTime === 0) {
+                await safeReply(interaction, `⏱️ 期間「${period}」に作品「${workData.title}」の時間記録はありません。`);
+                return;
+            }
 
-        // 既存データ取得と累計計算
-        const timeResponse = await sheets.spreadsheets.values.get({
-            spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-            range: `${timeSheetName}!A:D`,
-        });
+            const avgTime = workDays > 0 ? Math.round(totalTime / workDays) : 0;
+            const totalHours = Math.floor(totalTime / 60);
+            const totalMinutes = totalTime % 60;
+            const avgHours = Math.floor(avgTime / 60);
+            const avgMinutes = avgTime % 60;
 
-        let totalTime = timeMinutes;
-        if (timeResponse.data.values && timeResponse.data.values.length > 1) {
-            // 同じ日付があるかチェック
-            const existingRowIndex = timeResponse.data.values.findIndex((row, index) => 
-                index > 0 && row[0] === date
+            // 最大・最小作業時間
+            const dailyTimeValues = Object.values(dailyTimes);
+            const maxTime = Math.max(...dailyTimeValues);
+            const minTime = Math.min(...dailyTimeValues);
+
+            const embed = new EmbedBuilder()
+                .setColor(0xff6b6b)
+                .setTitle(`⏱️ 時間統計 - ${workData.title}`)
+                .setDescription(`期間: ${period} (${startDate.format('MM/DD')}〜${endDate.format('MM/DD')})`)
+                .setTimestamp();
+
+            // 基本統計
+            embed.addFields(
+                { name: '📊 基本統計', value: `**総作業時間**: ${totalHours}時間${totalMinutes}分\n**作業日数**: ${workDays}日\n**平均時間**: ${avgHours}時間${avgMinutes}分/日`, inline: false }
             );
 
-            if (existingRowIndex > 0) {
-                // 既存レコード更新
-                const existingTime = parseInt(timeResponse.data.values[existingRowIndex][1]) || 0;
-                totalTime = existingTime + timeMinutes;
-                
-                await sheets.spreadsheets.values.update({
-                    spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-                    range: `${timeSheetName}!B${existingRowIndex + 1}:D${existingRowIndex + 1}`,
-                    valueInputOption: 'RAW',
-                    resource: { values: [[totalTime, `${timeResponse.data.values[existingRowIndex][2]}; ${workContent}`, totalTime]] }
-                });
-                return;
-            } else {
-                // 新規追加（累計計算）
-                const lastRow = timeResponse.data.values[timeResponse.data.values.length - 1];
-                const lastTotal = parseInt(lastRow[3]) || 0;
-                totalTime = lastTotal + timeMinutes;
+            // 詳細統計
+            if (dailyTimeValues.length > 1) {
+                const maxHours = Math.floor(maxTime / 60);
+                const maxMinutes = maxTime % 60;
+                const minHours = Math.floor(minTime / 60);
+                const minMinutes = minTime % 60;
+
+                embed.addFields(
+                    { name: '📈 詳細統計', value: `**最長作業**: ${maxHours}時間${maxMinutes}分\n**最短作業**: ${minHours}時間${minMinutes}分\n**作業継続率**: ${Math.round((workDays / endDate.diff(startDate, 'days')) * 100)}%`, inline: true }
+                );
             }
+
+            // 執筆効率（字数データがある場合）
+            if (workData.totalChars > 0 && totalTime > 0) {
+                const efficiency = Math.round(workData.totalChars / (totalTime / 60));
+                embed.addFields({ 
+                    name: '✍️ 執筆効率', 
+                    value: `**現在の効率**: ${efficiency}字/時間\n**総字数**: ${workData.totalChars.toLocaleString()}字`, 
+                    inline: true 
+                });
+            }
+
+            // 作業内容サンプル（最新5件）
+            if (workContents.length > 0) {
+                const recentContents = workContents.slice(-5).reverse();
+                const contentText = recentContents.map(content => 
+                    `• ${content.length > 20 ? content.substring(0, 20) + '...' : content}`
+                ).join('\n');
+                
+                embed.addFields({ 
+                    name: '📝 最近の作業内容', 
+                    value: contentText, 
+                    inline: false 
+                });
+            }
+
+            await safeReply(interaction, { embeds: [embed] });
+
+        } else {
+            // 全作品の時間統計概要
+            const { getAllWorks } = require('../utils/database');
+            const allWorks = await getAllWorks();
+            const activeWorks = allWorks.filter(work => work.status === '着手中');
+            
+            if (activeWorks.length === 0) {
+                await safeReply(interaction, `⏱️ 現在着手中の作品がありません。\n\n\`/作品登録\` で作品を登録し、\`/ステータス変更\` で「着手中」にしてから時間記録を始めてください。`);
+                return;
+            }
+
+            let totalAllTime = 0;
+            let totalWorkDays = 0;
+            const workSummaries = [];
+
+            for (const work of activeWorks) {
+                try {
+                    const timeSheetName = `${work.title}_時間記録`;
+                    const response = await sheets.spreadsheets.values.get({
+                        spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
+                        range: `${timeSheetName}!A:D`,
+                    });
+
+                    const rows = response.data.values;
+                    if (rows && rows.length > 1) {
+                        let workTotalTime = 0;
+                        let workDays = 0;
+
+                        rows.slice(1).forEach(row => {
+                            const date = moment(row[0], 'YYYY-MM-DD');
+                            if (date.isBetween(startDate, endDate, null, '[]')) {
+                                const time = parseInt(row[1]) || 0;
+                                workTotalTime += time;
+                                workDays++;
+                            }
+                        });
+
+                        if (workTotalTime > 0) {
+                            totalAllTime += workTotalTime;
+                            totalWorkDays += workDays;
+                            
+                            const workHours = Math.floor(workTotalTime / 60);
+                            const workMinutes = workTotalTime % 60;
+                            
+                            workSummaries.push({
+                                title: work.title,
+                                time: workTotalTime,
+                                days: workDays,
+                                display: `${workHours}h${workMinutes}m (${workDays}日)`
+                            });
+                        }
+                    }
+                } catch (error) {
+                    // 時間記録シートがない作品はスキップ
+                    continue;
+                }
+            }
+
+            if (totalAllTime === 0) {
+                await safeReply(interaction, `⏱️ 期間「${period}」に時間記録はありません。\n\n\`/進捗報告\` または \`/時間記録\` で作業時間を記録してください。`);
+                return;
+            }
+
+            // 作品別で時間順にソート
+            workSummaries.sort((a, b) => b.time - a.time);
+
+            const totalHours = Math.floor(totalAllTime / 60);
+            const totalMinutes = totalAllTime % 60;
+            const avgTime = totalWorkDays > 0 ? Math.round(totalAllTime / totalWorkDays) : 0;
+            const avgHours = Math.floor(avgTime / 60);
+            const avgMinutes = avgTime % 60;
+
+            const embed = new EmbedBuilder()
+                .setColor(0xff6b6b)
+                .setTitle(`⏱️ 全作品時間統計`)
+                .setDescription(`期間: ${period} (${startDate.format('MM/DD')}〜${endDate.format('MM/DD')})`)
+                .addFields(
+                    { name: '📊 全体統計', value: `**総作業時間**: ${totalHours}時間${totalMinutes}分\n**総作業日数**: ${totalWorkDays}日\n**平均時間**: ${avgHours}時間${avgMinutes}分/日\n**活動作品数**: ${workSummaries.length}作品`, inline: false }
+                )
+                .setTimestamp();
+
+            // 作品別詳細（上位10作品まで）
+            if (workSummaries.length > 0) {
+                const workListText = workSummaries.slice(0, 10).map((work, index) => 
+                    `${index + 1}. **${work.title}** - ${work.display}`
+                ).join('\n');
+
+                embed.addFields({ 
+                    name: '📚 作品別時間', 
+                    value: workListText, 
+                    inline: false 
+                });
+
+                if (workSummaries.length > 10) {
+                    embed.addFields({ 
+                        name: '📝 その他', 
+                        value: `他${workSummaries.length - 10}作品`, 
+                        inline: false 
+                    });
+                }
+            }
+
+            await safeReply(interaction, { embeds: [embed] });
         }
 
-        // 新しい記録追加
-        await sheets.spreadsheets.values.append({
-            spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID,
-            range: `${timeSheetName}!A:D`,
-            valueInputOption: 'RAW',
-            resource: { values: [[date, timeMinutes, workContent, totalTime]] }
-        });
-
     } catch (error) {
-        console.error('時間記録エラー:', error);
-        // エラーが発生しても進捗報告は成功として扱う
+        console.error('時間統計取得エラー:', error);
+        await safeReply(interaction, '❌ 時間統計の取得中にエラーが発生しました。');
     }
 }
 
@@ -1272,9 +1324,11 @@ module.exports = {
     handleWorkRegistration,
     handleWorkList,
     handleStatusChange,
-    handleProgressReport,      // この関数が定義されているか確認
+    handleProgressReport,
     handleProgressHistory,     // 新機能
     handleTimeRecord,          // 新機能
     handleProgressGraph,       // 新機能
-    handleTimeStatistics       // 新機能
+    handleTimeStatistics,      // 新機能
+    safeReply,                 // 共通ユーティリティ関数
+    recordWorkTime             // ヘルパー関数（他モジュールでも使用可能）
 };
