@@ -267,7 +267,7 @@ async function handleWorkList(interaction) {
     }
 }
 
-// ステータス変更処理（改善版）
+// ステータス変更処理（修正版 - オートコンプリート対応）
 async function handleStatusChange(interaction) {
     if (!interaction.isRepliable()) {
         console.log('インタラクション期限切れ');
@@ -282,15 +282,40 @@ async function handleStatusChange(interaction) {
     }
 
     try {
-        const workId = interaction.options.getInteger('id');
+        // 正しいオプション取得方法
+        const workIdStr = interaction.options.getString('作品'); // 文字列として取得
         const newStatus = interaction.options.getString('ステータス');
+        
+        // デバッグログ
+        console.log('受信したオプション:', {
+            作品: workIdStr,
+            ステータス: newStatus
+        });
+
+        if (!workIdStr) {
+            console.error('作品オプションが取得できませんでした');
+            await safeReply(interaction, '❌ 作品が正しく選択されませんでした。もう一度お試しください。');
+            return;
+        }
+
+        const workId = parseInt(workIdStr);
+        if (isNaN(workId)) {
+            console.error('作品IDの変換に失敗:', workIdStr);
+            await safeReply(interaction, '❌ 作品IDが正しくありません。作品を再選択してください。');
+            return;
+        }
+
+        console.log(`処理開始: 作品ID=${workId}, 新ステータス=${newStatus}`);
 
         // 作品を検索
         const workData = await findWorkById(workId);
         if (!workData) {
-            await safeReply(interaction, `❌ ID ${workId} の作品が見つかりません。`);
+            console.error(`作品が見つかりません: ID=${workId}`);
+            await safeReply(interaction, `❌ ID ${workId} の作品が見つかりません。\n\n作品一覧を確認してください: \`/作品一覧\``);
             return;
         }
+
+        console.log(`作品情報取得成功: ${workData.title} (現在: ${workData.status})`);
 
         const oldStatus = workData.status;
         const title = workData.title;
@@ -326,8 +351,10 @@ async function handleStatusChange(interaction) {
             );
         }
 
+        console.log('Google Sheets更新開始...');
         // すべての更新を並列実行
         await Promise.all(updatePromises);
+        console.log('Google Sheets更新完了');
 
         // 成功メッセージ
         const embed = new EmbedBuilder()
@@ -346,14 +373,15 @@ async function handleStatusChange(interaction) {
         }
 
         await safeReply(interaction, { embeds: [embed] });
+        console.log('ステータス変更レスポンス送信完了');
 
     } catch (error) {
         console.error('ステータス変更エラー:', error);
-        await safeReply(interaction, '❌ ステータス変更中にエラーが発生しました。');
+        await safeReply(interaction, `❌ ステータス変更中にエラーが発生しました。\n\nエラー詳細: ${error.message}`);
     }
 }
 
-// 進捗報告処理（改善版）
+// 進捗報告処理（修正版 - オートコンプリート対応）
 async function handleProgressReport(interaction) {
     if (!interaction.isRepliable()) {
         console.log('インタラクション期限切れ');
@@ -368,14 +396,25 @@ async function handleProgressReport(interaction) {
     }
 
     try {
-        const workIdStr = interaction.options.getString('作品');
-        const workId = parseInt(workIdStr);
+        // 正しいオプション取得
+        const workIdStr = interaction.options.getString('作品'); // 文字列として取得
         const todayChars = interaction.options.getInteger('字数');
         const workTime = interaction.options.getInteger('作業時間') || 0;
         const progressType = interaction.options.getString('進捗種別') || '執筆';
         const memo = interaction.options.getString('メモ') || '';
 
-        console.log(`進捗報告開始: 作品ID=${workId}, 字数=${todayChars}, 時間=${workTime}`);
+        console.log(`進捗報告開始: 作品選択=${workIdStr}, 字数=${todayChars}, 時間=${workTime}`);
+
+        if (!workIdStr) {
+            await safeReply(interaction, '❌ 作品が正しく選択されませんでした。もう一度お試しください。');
+            return;
+        }
+
+        const workId = parseInt(workIdStr);
+        if (isNaN(workId)) {
+            await safeReply(interaction, '❌ 作品IDが正しくありません。作品を再選択してください。');
+            return;
+        }
 
         // 作品を検索
         const workData = await findWorkById(workId);
